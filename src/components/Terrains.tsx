@@ -68,10 +68,12 @@ function getTerrainLodStep(distance: number, currentStep: number) {
     : Math.max(next, resolve(0.85));
 }
 
-function TerrainLodTracker() {
+function TerrainLodTracker({ enabled }: { enabled: boolean }) {
   const { camera } = useThree();
 
   useEffect(() => {
+    if (!enabled) return;
+
     const update = () => {
       const distance = camera.position.distanceTo(cameraControlsState.target);
       const nextStep = getTerrainLodStep(distance, terrainLodState.step);
@@ -81,7 +83,7 @@ function TerrainLodTracker() {
     update();
     const interval = setInterval(update, 750);
     return () => clearInterval(interval);
-  }, [camera]);
+  }, [camera, enabled]);
 
   return null;
 }
@@ -95,6 +97,7 @@ function TerrainTile({
   southeastHeightmap,
   brushes,
   originCoordinate,
+  interactive,
 }: {
   tileX: number;
   tileY: number;
@@ -104,6 +107,7 @@ function TerrainTile({
   southeastHeightmap?: HeightmapType;
   brushes?: ConstructionTerrainBrush[];
   originCoordinate: Position;
+  interactive: boolean;
 }) {
   const { hoveredTileX, hoveredTileY, selectedTileX, selectedTileY } = useSnapshot(terrainsState);
   const { step: lodStep } = useSnapshot(terrainLodState);
@@ -225,7 +229,7 @@ function TerrainTile({
       <MeshDiscardMaterial />
     </mesh>
     {/** 複雑なメッシュではonPointer~イベントが重いので簡単なジオメトリに分ける */}
-    {selectedTab === "terrains" && !isEditingConstruction &&
+    {selectedTab === "terrains" && !isEditingConstruction && interactive &&
       <Plane
         args={[terrainSize, terrainSize, 1, 1]}
         rotation={[-Math.PI / 2, 0, 0]}
@@ -275,9 +279,8 @@ export default function Terrains() {
   // 地形タブを開いているときだけ「Visible」設定を使い、それ以外では常に表示する
   const effectiveVisible = selectedTab === "terrains" ? isVisible : true;
 
-  if (!effectiveVisible || !showTerrains) return null;
-
   return <TerrainsContent
+    visible={effectiveVisible && showTerrains}
     terrains={terrains as never}
     originCoordinate={originCoordinate as Position}
     constructionZones={constructionZones as never}
@@ -287,12 +290,14 @@ export default function Terrains() {
 }
 
 function TerrainsContent({
+  visible,
   terrains,
   originCoordinate,
   constructionZones,
   tunnels,
   tracks,
 }: {
+  visible: boolean;
   terrains: { [key: string]: { [key: string]: HeightmapType } };
   originCoordinate: Position;
   constructionZones: { [key: string]: ConstructionZone };
@@ -353,26 +358,29 @@ function TerrainsContent({
   }, [allBrushes, terrains, originCoordinate]);
 
   return <>
-    <TerrainLodTracker />
-    {Object.keys(terrains).map(tileY_ =>
-      <React.Fragment key={tileY_}>
-        {Object.keys(terrains[tileY_]).map(tileX_ => {
-          const tileX = parseInt(tileX_);
-          const tileY = parseInt(tileY_);
+    <TerrainLodTracker enabled={visible} />
+    <group visible={visible}>
+      {Object.keys(terrains).map(tileY_ =>
+        <React.Fragment key={tileY_}>
+          {Object.keys(terrains[tileY_]).map(tileX_ => {
+            const tileX = parseInt(tileX_);
+            const tileY = parseInt(tileY_);
 
-          return <TerrainTile
-            key={tileX_}
-            tileX={tileX}
-            tileY={tileY}
-            heightmap={terrains[tileY_][tileX_] as HeightmapType}
-            eastHeightmap={terrains[tileY_]?.[tileX + 1] as HeightmapType}
-            southHeightmap={terrains[tileY + 1]?.[tileX_] as HeightmapType}
-            southeastHeightmap={terrains[tileY + 1]?.[tileX + 1] as HeightmapType}
-            brushes={brushesByTile.get(`${tileX}/${tileY}`)}
-            originCoordinate={originCoordinate}
-          />;
-        })}
-      </React.Fragment>
-    )}
+            return <TerrainTile
+              key={tileX_}
+              tileX={tileX}
+              tileY={tileY}
+              heightmap={terrains[tileY_][tileX_] as HeightmapType}
+              eastHeightmap={terrains[tileY_]?.[tileX + 1] as HeightmapType}
+              southHeightmap={terrains[tileY + 1]?.[tileX_] as HeightmapType}
+              southeastHeightmap={terrains[tileY + 1]?.[tileX + 1] as HeightmapType}
+              brushes={brushesByTile.get(`${tileX}/${tileY}`)}
+              originCoordinate={originCoordinate}
+              interactive={visible}
+            />;
+          })}
+        </React.Fragment>
+      )}
+    </group>
   </>;
 }

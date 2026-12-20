@@ -9,6 +9,7 @@ import { constructionState } from '@/lib/client/construction';
 import { useSceneVisibility } from '@/lib/client/sceneVisibility';
 import { Tunnel, createTunnelExtrudeGeometry } from '@/lib/tunnel';
 import { Track, TransitionCurve, getPosition, getRotation } from '@/lib/tracks';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 function TunnelMeshItem({ tunnel }: { tunnel: Tunnel }) {
   const { selectedTunnelId } = useSnapshot(constructionState);
@@ -113,7 +114,7 @@ function TunnelMeshItem({ tunnel }: { tunnel: Tunnel }) {
 }
 
 export default function Tunnels() {
-  const { tunnels } = useSnapshot(store.data);
+  const tunnels = useStoreData("tunnels");
   const { showTunnels } = useSceneVisibility();
 
   if (!showTunnels || !tunnels || Object.keys(tunnels).length === 0) return null;

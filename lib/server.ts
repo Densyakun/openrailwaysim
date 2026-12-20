@@ -17,10 +17,16 @@ import {
 } from "./saveSource";
 import { cleanupDependentData, deleteProp, setProp } from "./storeDependencies";
 import {
+  encodeTerrainCsgCacheEntry,
   exportTerrainCsgCache,
   importTerrainCsgCache,
   TerrainCsgCacheSaveData,
 } from "./terrainCsgCache";
+import {
+  requestTerrainCsgOnServer,
+  resetTerrainCsgServerState,
+  syncServerTerrainCsgBrushes,
+} from "./terrainCsgServer";
 
 export const savesDir = process.env.ORS_SAVES_DIR || "./saves";
 
@@ -114,6 +120,7 @@ async function loadJsonFromSource(source: string): Promise<unknown> {
 function applyResolvedSaveData(saveData: ORSAppSaveDataType, baseData: ORSAppSaveDataType, includes: string[]) {
   setSharedSaveSource(baseData, includes);
   storeSaveData(normalizeSaveData(saveData));
+  resetTerrainCsgServerState();
 }
 
 async function loadData(name: string): Promise<boolean> {
@@ -170,6 +177,7 @@ function saveData(name: string, terrainCsgCache?: TerrainCsgCacheSaveData): bool
     if (terrainCsgCache) {
       newSaveData.terrainCsgCache = terrainCsgCache;
       importTerrainCsgCache(terrainCsgCache);
+      resetTerrainCsgServerState();
     }
     makeIncludesRelativeToSaveFile(newSaveData, filePath);
     writeFileSync(filePath, JSON.stringify(newSaveData), "utf8");
@@ -216,9 +224,10 @@ export async function setupServer(wss: WebSocketServer) {
 
   // 繧ｵ繝ｼ繝舌・襍ｷ蜍墓凾縺ｫ蜑榊屓菴ｿ逕ｨ縺励◆繧ｻ繝ｼ繝悶ョ繝ｼ繧ｿ繧定ｪｭ縺ｿ霎ｼ繧・育┌縺代ｌ縺ｰdefault.json・・
   ensureSavesDir();
-  let currentSaveName = readCurrentSave();
+  const specifiedSaveName = (process.env.ORS_SAVE_NAME || "").trim();
+  let currentSaveName = specifiedSaveName || readCurrentSave();
   let currentSaveUrl = "";
-  if (!currentSaveName || !existsSync(saveFilePath(currentSaveName)))
+  if (!currentSaveName || (!specifiedSaveName && !existsSync(saveFilePath(currentSaveName))))
     currentSaveName = "default";
   if (existsSync(saveFilePath(currentSaveName))) {
     const loaded = await loadData(currentSaveName);
@@ -228,6 +237,8 @@ export async function setupServer(wss: WebSocketServer) {
     } else {
       console.error(`Failed to load ${saveFilePath(currentSaveName)}`);
     }
+  } else if (specifiedSaveName) {
+    console.error(`Save data not found: ${saveFilePath(specifiedSaveName)}`);
   }
 
   const connectionPassword = process.env.CONNECTION_PASSWORD || "";
@@ -291,6 +302,7 @@ export async function setupServer(wss: WebSocketServer) {
 
   const unsubscribe = subscribe(store.data, ops => {
     const ops_: ["set" | "delete", Path<SerializableORSAppDataType>, any?][] = []
+    let terrainCsgChanged = false;
     ops.forEach(([op_, path_, value, prevValue]) => {
       // Serializable縺ｪ繝・・繧ｿ縺ｮ縺ｿ繧偵け繝ｩ繧､繧｢繝ｳ繝医↓騾∽ｿ｡縺吶ｋ
       // subscribe縺吶ｋ繝・・繧ｿ縺ｯSerializable縺ｧ縺ｯ辟｡縺・◆繧√√ヱ繧ｹ縺ｨ蝙九′荳閾ｴ縺吶ｋ蠢・ｦ√′縺ゅｋ
@@ -311,8 +323,13 @@ export async function setupServer(wss: WebSocketServer) {
 
       if (p[0] === "originCoordinate") {
         push()
+        terrainCsgChanged = true;
       } else if (p[0] === "terrains") {
         push()
+        terrainCsgChanged = true;
+      } else if (p[0] === "constructionZones" || p[0] === "tunnels") {
+        push()
+        terrainCsgChanged = true;
       } else if (p[0] === "nowDate") {
         push()
       } else if (p[0] === "trainFormats") {
@@ -388,6 +405,7 @@ export async function setupServer(wss: WebSocketServer) {
           push()
         }
       } else if (path[0] === "tracks") {
+        terrainCsgChanged = true;
         if (path.length === 2) {
           push()
         } else if (path.length === 3 && (
@@ -403,6 +421,7 @@ export async function setupServer(wss: WebSocketServer) {
           || path[2] === "position"
         )) {
           push()
+          terrainCsgChanged = true;
         }
       } else if (path[0] === "switches") {
         if (path.length === 2) {
@@ -422,6 +441,9 @@ export async function setupServer(wss: WebSocketServer) {
           assignSchedulesToTrains(store.data)
       }
     });
+
+    if (terrainCsgChanged)
+      syncServerTerrainCsgBrushes();
 
     wss.clients.forEach(client => {
       if (isMcpClient(client)) return;
@@ -579,7 +601,7 @@ export async function setupServer(wss: WebSocketServer) {
             broadcastCurrentSave();
             broadcastCurrentSaveUrl();
             send(ws, MessageCode.FROM_SERVER_LOAD_COMPLETED);
-            broadcastSerializableState();
+            broadcastSerializableState(true);
           });
 
           messageEmitter.isInvalidMessage = false;
@@ -597,7 +619,7 @@ export async function setupServer(wss: WebSocketServer) {
             broadcastCurrentSave();
             broadcastCurrentSaveUrl();
             send(ws, MessageCode.FROM_SERVER_LOAD_SAVE_URL_RESULT, { ok: true, url });
-            broadcastSerializableState();
+            broadcastSerializableState(true);
           }).catch(error => {
             send(ws, MessageCode.FROM_SERVER_LOAD_SAVE_URL_RESULT, {
               ok: false,
@@ -691,7 +713,7 @@ export async function setupServer(wss: WebSocketServer) {
                 writeCurrentSave(currentSaveName);
                 broadcastCurrentSave();
                 broadcastCurrentSaveUrl();
-                broadcastSerializableState();
+                broadcastSerializableState(true);
                 result = { currentSave: currentSaveName, currentSaveUrl, summary: getSaveSummary() };
                 break;
               }
@@ -708,8 +730,8 @@ export async function setupServer(wss: WebSocketServer) {
                 writeCurrentSave("");
                 broadcastCurrentSave();
                 broadcastCurrentSaveUrl();
-                broadcastSerializableState();
-                result = { currentSave: currentSaveName, currentSaveUrl, url, summary: getSaveSummary() };
+                broadcastSerializableState(true);
+                result = { currentSave: currentSaveName, currentSaveUrl: url, summary: getSaveSummary() };
                 break;
               }
               case 'save': {
@@ -766,6 +788,55 @@ export async function setupServer(wss: WebSocketServer) {
           const propPath = value as string[];
 
           deleteProp(propPath as Path<SerializableORSAppDataType>);
+
+          messageEmitter.isInvalidMessage = false;
+          break;
+        }
+        case MessageCode.FROM_CLIENT_TERRAIN_CSG_REQUEST: {
+          const request = value as {
+            requestId?: unknown;
+            tileX?: unknown;
+            tileY?: unknown;
+            step?: unknown;
+          } | undefined;
+          if (
+            !request
+            || typeof request.requestId !== "number"
+            || typeof request.tileX !== "number"
+            || typeof request.tileY !== "number"
+            || typeof request.step !== "number"
+          ) {
+            messageEmitter.isInvalidMessage = false;
+            break;
+          }
+
+          const { requestId, tileX, tileY, step } = request;
+          void requestTerrainCsgOnServer(tileX, tileY, step).then(result => {
+            if (ws.readyState !== WSWebSocket.OPEN) return;
+
+            try {
+              if (result) {
+                send(ws, MessageCode.FROM_SERVER_TERRAIN_CSG_RESULT, {
+                  requestId,
+                  key: result.key,
+                  entry: encodeTerrainCsgCacheEntry(result.key, result.result),
+                });
+              } else {
+                send(ws, MessageCode.FROM_SERVER_TERRAIN_CSG_RESULT, {
+                  requestId,
+                  skipped: true,
+                });
+              }
+            } catch (error) {
+              console.error(error);
+            }
+          }).catch(error => {
+            if (ws.readyState !== WSWebSocket.OPEN) return;
+            send(ws, MessageCode.FROM_SERVER_TERRAIN_CSG_RESULT, {
+              requestId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
 
           messageEmitter.isInvalidMessage = false;
           break;

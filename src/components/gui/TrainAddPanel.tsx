@@ -25,10 +25,13 @@ import { store } from '@/lib/game';
 import { placeTrain } from '@/lib/trains';
 import { MessageCode, send } from '@/lib/ws';
 import { socket } from '../Client';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 export default function TrainAddPanel() {
   const panelState = useSnapshot(trainsTabPanelState);
-  const { trainFormats, trains, trainGroups } = useSnapshot(store.data);
+  const trainFormats = useStoreData("trainFormats");
+  const trains = useStoreData("trains");
+  const trainGroups = useStoreData("trainGroups");
 
   const [trainIdInput, setTrainIdInput] = React.useState(panelState.newTrainId || '');
   const [formatId, setFormatId] = React.useState(panelState.trainFormatId || '');

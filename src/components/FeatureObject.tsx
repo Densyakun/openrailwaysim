@@ -1,8 +1,9 @@
 import * as React from 'react'
 import { Position } from 'geojson'
 import { getRelativePosition, getRotation } from '@/lib/gis'
-import { useSnapshot } from 'valtio'
+
 import { store } from '@/lib/game'
+import { useStoreData } from "@/lib/client/useStoreData";
 
 export default function FeatureObject({
   children,
@@ -11,7 +12,7 @@ export default function FeatureObject({
   children: React.ReactNode;
   coordinate: Position;
 }) {
-  const { originCoordinate } = useSnapshot(store.data);
+  const originCoordinate = useStoreData("originCoordinate");
 
   return <group position={getRelativePosition(coordinate, originCoordinate as number[])} rotation={getRotation(coordinate, originCoordinate as number[])}>
     {children}

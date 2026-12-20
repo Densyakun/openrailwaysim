@@ -1,7 +1,7 @@
 import * as React from 'react'
 import * as THREE from 'three'
 import { useFrame } from '@react-three/fiber'
-import { useSnapshot } from 'valtio'
+import { subscribe, useSnapshot } from 'valtio'
 import { Axle, Bogie, BogieFormat, CarBody, Train, TrainFormat, getBodyFromBodyIndex, placeTrain } from '@/lib/trains'
 import { guiState } from '@/lib/client/gui'
 import { trainsState, trainsTabPanelState, triggerPreviewUpdate } from '@/lib/client/trains'
@@ -13,6 +13,8 @@ import { tracksState } from '@/lib/client/tracks/store'
 import { camerasState } from './cameras-and-controls/Cameras'
 import { cameraControlsState } from './cameras-and-controls/CameraControls'
 import GLTFModel from './GLTFModel'
+import { measurePerformance } from '@/lib/client/performance'
+import { useStoreData } from "@/lib/client/useStoreData";
 
 
 function BogieModel({
@@ -41,14 +43,16 @@ function BogieModel({
   const panelState = useSnapshot(trainsTabPanelState)
 
   useFrame(() => {
-    const mutableBogie = trainId && store.data.trains[trainId]?.bogies[bogieIndex];
-    if (mutableBogie) {
-      groupRef.current!.position.copy(mutableBogie.position)
-      groupRef.current!.rotation.copy(mutableBogie.rotation)
-    } else {
-      groupRef.current!.position.copy(bogie.position)
-      groupRef.current!.rotation.copy(bogie.rotation)
-    }
+    measurePerformance("Train bogies", () => {
+      const mutableBogie = trainId && store.data.trains[trainId]?.bogies[bogieIndex];
+      if (mutableBogie) {
+        groupRef.current!.position.copy(mutableBogie.position)
+        groupRef.current!.rotation.copy(mutableBogie.rotation)
+      } else {
+        groupRef.current!.position.copy(bogie.position)
+        groupRef.current!.rotation.copy(bogie.rotation)
+      }
+    });
   })
 
   // 編集中のジョイントに設定されている場合の色判定
@@ -346,26 +350,28 @@ function WheelAndAxleModel({
   const panelState = useSnapshot(trainsTabPanelState)
 
   useFrame(() => {
-    const mutableAxle = trainId && bogieIndex !== undefined && axleIndex !== undefined && store.data.trains[trainId]?.bogies[bogieIndex]?.axles[axleIndex];
-    if (mutableAxle) {
-      groupRef.current!.position.copy(mutableAxle.position)
-      groupRef.current!.rotation.copy(mutableAxle.rotation)
-      if (meshRef.current) {
-        meshRef.current.rotation.set(-mutableAxle.rotationX, 0, Math.PI / 2)
+    measurePerformance("Train axles", () => {
+      const mutableAxle = trainId && bogieIndex !== undefined && axleIndex !== undefined && store.data.trains[trainId]?.bogies[bogieIndex]?.axles[axleIndex];
+      if (mutableAxle) {
+        groupRef.current!.position.copy(mutableAxle.position)
+        groupRef.current!.rotation.copy(mutableAxle.rotation)
+        if (meshRef.current) {
+          meshRef.current.rotation.set(-mutableAxle.rotationX, 0, Math.PI / 2)
+        }
+        if (gltfGroupRef.current) {
+          gltfGroupRef.current.rotation.set(-mutableAxle.rotationX, 0, 0)
+        }
+      } else {
+        groupRef.current!.position.copy(axle.position)
+        groupRef.current!.rotation.copy(axle.rotation)
+        if (meshRef.current) {
+          meshRef.current.rotation.set(-axle.rotationX, 0, Math.PI / 2)
+        }
+        if (gltfGroupRef.current) {
+          gltfGroupRef.current.rotation.set(-axle.rotationX, 0, 0)
+        }
       }
-      if (gltfGroupRef.current) {
-        gltfGroupRef.current.rotation.set(-mutableAxle.rotationX, 0, 0)
-      }
-    } else {
-      groupRef.current!.position.copy(axle.position)
-      groupRef.current!.rotation.copy(axle.rotation)
-      if (meshRef.current) {
-        meshRef.current.rotation.set(-axle.rotationX, 0, Math.PI / 2)
-      }
-      if (gltfGroupRef.current) {
-        gltfGroupRef.current.rotation.set(-axle.rotationX, 0, 0)
-      }
-    }
+    });
   })
 
   // 選択・ホバー状態
@@ -497,26 +503,28 @@ function OtherBodyModel({
   const panelState = useSnapshot(trainsTabPanelState)
 
   useFrame(() => {
-    const mutableOtherBody = trainId && store.data.trains[trainId]?.otherBodies[otherBodyIndex];
-    if (modelPath) {
-      if (!groupRef.current) return;
-      if (mutableOtherBody) {
-        groupRef.current.position.copy(mutableOtherBody.position)
-        groupRef.current.rotation.copy(mutableOtherBody.rotation)
-      } else if (otherBody) {
-        groupRef.current.position.copy(otherBody.position)
-        groupRef.current.rotation.copy(otherBody.rotation)
+    measurePerformance("Train bodies", () => {
+      const mutableOtherBody = trainId && store.data.trains[trainId]?.otherBodies[otherBodyIndex];
+      if (modelPath) {
+        if (!groupRef.current) return;
+        if (mutableOtherBody) {
+          groupRef.current.position.copy(mutableOtherBody.position)
+          groupRef.current.rotation.copy(mutableOtherBody.rotation)
+        } else if (otherBody) {
+          groupRef.current.position.copy(otherBody.position)
+          groupRef.current.rotation.copy(otherBody.rotation)
+        }
+      } else {
+        if (!meshRef.current) return;
+        if (mutableOtherBody) {
+          meshRef.current.position.copy(mutableOtherBody.position)
+          meshRef.current.rotation.copy(mutableOtherBody.rotation)
+        } else if (otherBody) {
+          meshRef.current.position.copy(otherBody.position)
+          meshRef.current.rotation.copy(otherBody.rotation)
+        }
       }
-    } else {
-      if (!meshRef.current) return;
-      if (mutableOtherBody) {
-        meshRef.current.position.copy(mutableOtherBody.position)
-        meshRef.current.rotation.copy(mutableOtherBody.rotation)
-      } else if (otherBody) {
-        meshRef.current.position.copy(otherBody.position)
-        meshRef.current.rotation.copy(otherBody.rotation)
-      }
-    }
+    });
   })
 
   // 編集中のジョイントに設定されている場合の色判定
@@ -930,8 +938,32 @@ export function onFrame() {
   }
 }
 
+function useTrainIds() {
+  const [trainIds, setTrainIds] = React.useState<string[]>(() => Object.keys(store.data.trains));
+
+  React.useEffect(() => {
+    let lastSignature = "";
+
+    const update = () => {
+      const ids = Object.keys(store.data.trains);
+      const signature = ids
+        .map(id => `${id}:${store.data.trains[id]?.trainFormatId ?? ''}`)
+        .join('\n');
+      if (signature === lastSignature) return;
+      lastSignature = signature;
+      setTrainIds(ids);
+    };
+
+    update();
+    return subscribe(store.data.trains, update);
+  }, []);
+
+  return trainIds;
+}
+
 export default function Trains() {
-  const { trains, trainFormats } = useSnapshot(store.data);
+  const trainIds = useTrainIds();
+  const trainFormats = useStoreData("trainFormats");
   const panelState = useSnapshot(trainsTabPanelState);
   const tracksStateSnap = useSnapshot(tracksState);
   useSnapshot(trainsState);
@@ -965,8 +997,9 @@ export default function Trains() {
   }
 
   return <>
-    {Object.keys(trains).map(trainId => {
-      const train = trains[trainId];
+    {trainIds.map(trainId => {
+      const train = store.data.trains[trainId];
+      if (!train) return null;
 
       return <TrainComponent key={trainId} trainId={trainId} train={train as Train} format={trainFormats[train.trainFormatId] as TrainFormat} />;
     })}

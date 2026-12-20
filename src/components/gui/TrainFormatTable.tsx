@@ -1,7 +1,7 @@
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import AddIcon from '@mui/icons-material/Add';
 import TrainIcon from '@mui/icons-material/Train';
-import { useSnapshot } from 'valtio';
+
 import DataMenu from './DataMenu';
 import EditIcon from '@mui/icons-material/Edit';
 import { Button, IconButton, Paper, Stack, Tooltip, Typography } from '@mui/material';
@@ -10,9 +10,10 @@ import { resetEditingTrainState, trainsTabPanelState } from '@/lib/client/trains
 import { formState } from './TrainFormatEditPanel';
 import { MessageCode, send } from '@/lib/ws';
 import { serialize, store, trainFormatTypeId } from "@/lib/game";
+import { useStoreData } from "@/lib/client/useStoreData";
 
 export default function TrainFormatTable() {
-  const { trainFormats } = useSnapshot(store.data);
+  const trainFormats = useStoreData("trainFormats");
 
   const filteredTrainFormats = Object.fromEntries(
     Object.entries(trainFormats).filter(([key]) => !key.startsWith('__'))

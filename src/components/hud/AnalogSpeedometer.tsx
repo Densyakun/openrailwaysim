@@ -1,8 +1,9 @@
 // アナログ式速度計 (#42)
 import { Paper } from '@mui/material';
-import { useSnapshot } from 'valtio';
+
 import { trainsState } from '@/lib/client/trains';
 import { store } from '@/lib/game';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 const SIZE = 120;
 const CENTER = SIZE / 2;
@@ -19,7 +20,7 @@ function polar(angleDeg: number, radius: number) {
 }
 
 export default function AnalogSpeedometer() {
-  const { trains } = useSnapshot(store.data);
+  const trains = useStoreData("trains");
   const train = trains[trainsState.activeTrainId];
 
   if (!train) return null;

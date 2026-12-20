@@ -13,6 +13,7 @@ import { terrainsState } from '@/lib/client/terrains'
 import { MessageCode, send } from '@/lib/ws'
 import { store } from '@/lib/game'
 import { constructionState } from '@/lib/client/construction'
+import { useStoreData } from "@/lib/client/useStoreData";
 
 function NewTerrainTile({ tileX, tileY }: { tileX: number, tileY: number }) {
   const { hoveredTileX, hoveredTileY } = useSnapshot(terrainsState);
@@ -57,7 +58,8 @@ function NewTerrainTile({ tileX, tileY }: { tileX: number, tileY: number }) {
 const newTerrainWidth = 5;
 
 export default function TerrainGenerator() {
-  const { terrains, originCoordinate } = useSnapshot(store.data);
+  const terrains = useStoreData("terrains");
+  const originCoordinate = useStoreData("originCoordinate");
   const { selectedTab } = useSnapshot(guiState);
   const { target } = useSnapshot(cameraControlsState);
   const { isEditingZone, isEditingTunnel } = useSnapshot(constructionState);

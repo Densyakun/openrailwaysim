@@ -5,6 +5,7 @@ import { equalFeatureAt, FeatureAt, getRelativePosition, gisState } from '@/lib/
 import { featureCollectionsTabPanelState } from './gui/FeatureCollectionsTabPanel'
 import { useSnapshot } from 'valtio'
 import { store } from '@/lib/game'
+import { useStoreData } from "@/lib/client/useStoreData";
 
 export default function CoordinatesLine({
   featureCollectionId,
@@ -15,7 +16,7 @@ export default function CoordinatesLine({
   featureIndex: number;
   coordinates: Position[];
 }) {
-  const { originCoordinate } = useSnapshot(store.data);
+  const originCoordinate = useStoreData("originCoordinate");
   const { segmentList, straightTracks } = useSnapshot(featureCollectionsTabPanelState);
 
   const points: THREE.Vector3[] = coordinates.map(coordinate => getRelativePosition(coordinate, originCoordinate as number[]));

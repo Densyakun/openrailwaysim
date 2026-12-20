@@ -2,7 +2,7 @@ import {
   addSaveUrlCandidate, clientState, getDefaultServerUrl, getSaveUrlCandidateName, messageEmitter, SERVER_URL_STORAGE_KEY,
 } from "@/lib/client/client"
 import { OnMessageInClient, Path, SerializableORSAppDataType, deserialize, getTypeIdByPath, store, orsAppDataTypeId, updateTime } from "@/lib/game"
-import { useFrame } from "@react-three/fiber"
+import { useFrame, useThree } from "@react-three/fiber"
 import { useEffect } from "react"
 import { useSnapshot } from "valtio"
 import { onFrame as onFrameTrains } from "./Trains"
@@ -13,6 +13,11 @@ import { gisState } from "@/lib/gis"
 import { mergeVisibleFeatureCollectionIds } from "@/lib/client/featureCollections"
 import { beginSaveLoad, finishSaveLoad, finishSaveLoadAfter, updateSaveLoad } from "@/lib/client/saveLoading"
 import { importTerrainCsgCache } from "@/lib/terrainCsgCache"
+import { measurePerformance } from "@/lib/client/performance"
+import {
+  handleTerrainCsgServerResult,
+  setTerrainCsgServerSender,
+} from "@/src/workers/terrainCsgManager"
 
 let querySaveRequested = false;
 
@@ -199,8 +204,12 @@ const onMessage: OnMessageInClient = (code, value, ws) => {
       messageEmitter.isInvalidMessage = false
       break
     }
+    case MessageCode.FROM_SERVER_TERRAIN_CSG_RESULT:
+      handleTerrainCsgServerResult(value as Parameters<typeof handleTerrainCsgServerResult>[0]);
+      messageEmitter.isInvalidMessage = false
+      break;
     default:
-      break
+      break;
   }
 }
 
@@ -234,6 +243,7 @@ function Subscription({
     if (localMode) {
       const localSocket = new LocalSocket()
       socket = localSocket as unknown as WebSocket
+      setTerrainCsgServerSender(undefined)
 
       clientState.readyState = WebSocket.OPEN
       clientState.isAuthenticated = true
@@ -272,6 +282,12 @@ function Subscription({
         clientState.loginError = "WebSocket の URL が正しくありません。"
         return
       }
+
+      const activeSocket = socket
+      setTerrainCsgServerSender(request => {
+        if (activeSocket.readyState !== WebSocket.OPEN) return;
+        send(activeSocket, MessageCode.FROM_CLIENT_TERRAIN_CSG_REQUEST, request);
+      })
 
       clientState.readyState = socket.readyState as 0
       clientState.isAuthenticated = false
@@ -325,18 +341,22 @@ function Subscription({
       disposed = true
       clearTimeout(reconnectTimeout)
       messageEmitter.off('message', onMessage)
+      setTerrainCsgServerSender(undefined)
       socket.close()
       clientState.readyState = WebSocket.CLOSED
     }
   }, [address, started, localMode, connectionAttempt]);
 
+  const invalidate = useThree(state => state.invalidate);
+
   useFrame(({ }, delta) => {
     try {
-      updateTime(delta)
-
-      onFrameTrains()
+      measurePerformance("Update time", () => updateTime(delta));
+      measurePerformance("Train camera follow", () => onFrameTrains());
     } catch (e) {
       console.error(e);
+    } finally {
+      invalidate();
     }
   })
 

@@ -24,6 +24,8 @@ import { MessageCode, send } from '@/lib/ws'
 import { curveEditMenuState } from '@/lib/client/curveEditMenu'
 import { switchPlacementState } from '@/lib/client/switchPlacement'
 import { store } from '@/lib/game'
+import { measurePerformance } from '@/lib/client/performance'
+import { useStoreData } from "@/lib/client/useStoreData";
 
 const TRACK_MODEL_VISIBLE_DISTANCE = 1000;
 
@@ -428,7 +430,7 @@ function SwitchPlacementPreview() {
 
 function PointingOnTrack() {
   const { pointingOnTrack } = useSnapshot(tracksState);
-  const { tracks } = useSnapshot(store.data);
+  const tracks = useStoreData("tracks");
 
   if (!pointingOnTrack) return null;
 
@@ -436,7 +438,7 @@ function PointingOnTrack() {
 }
 
 function PointingOnTrackDiagramSectionRoute() {
-  const { tracks } = useSnapshot(store.data);
+  const tracks = useStoreData("tracks");
   const { sections, selectingDiagramSectionIndex, selectingRouteIndex } = useSnapshot(diagramsTabPanelState);
 
   if (!sections || selectingDiagramSectionIndex < 0 || selectingRouteIndex < 0) return null;
@@ -456,33 +458,44 @@ function PointingOnTrackMesh({ position }: { position: THREE.Vector3 }) {
 
 export default function Tracks() {
   // サーバー接続時にセーブデータを即時反映するために、分割代入でデータを参照する
-  const { tracks } = useSnapshot(store.data);
+  const tracks = useStoreData("tracks");
   const { selectedTab } = useSnapshot(guiState);
   const { tracksIsEditing } = useSnapshot(tracksSubMenuState);
   const { camera } = useThree();
   const lastDistanceCheck = useRef(0);
+  const lastCullCameraPosition = useRef<THREE.Vector3 | null>(null);
 
   // カメラから遠い軌道の3Dモデルを非表示にする
   useFrame(({ clock }) => {
-    if (clock.elapsedTime - lastDistanceCheck.current < 0.25) return;
+    if (clock.elapsedTime - lastDistanceCheck.current < 1) return;
     lastDistanceCheck.current = clock.elapsedTime;
 
-    const nearTrackIds = tracksVisibilityState.nearTrackIds;
-    const nextNearTrackIds: { [trackId: string]: true } = {};
+    const previousPosition = lastCullCameraPosition.current;
+    if (
+      tracksVisibilityState.initialized
+      && previousPosition
+      && camera.position.distanceToSquared(previousPosition) < 400
+    ) return;
+    lastCullCameraPosition.current = camera.position.clone();
 
-    Object.keys(store.data.tracks).forEach(trackId => {
-      if (getDistanceToTrack(camera.position, store.data.tracks[trackId]) <= TRACK_MODEL_VISIBLE_DISTANCE)
-        nextNearTrackIds[trackId] = true;
-    });
+    measurePerformance("Track culling", () => {
+      const nearTrackIds = tracksVisibilityState.nearTrackIds;
+      const nextNearTrackIds: { [trackId: string]: true } = {};
 
-    Object.keys(nearTrackIds).forEach(trackId => {
-      if (!nextNearTrackIds[trackId]) delete nearTrackIds[trackId];
-    });
-    Object.keys(nextNearTrackIds).forEach(trackId => {
-      if (!nearTrackIds[trackId]) nearTrackIds[trackId] = true;
-    });
+      Object.keys(store.data.tracks).forEach(trackId => {
+        if (getDistanceToTrack(camera.position, store.data.tracks[trackId]) <= TRACK_MODEL_VISIBLE_DISTANCE)
+          nextNearTrackIds[trackId] = true;
+      });
 
-    tracksVisibilityState.initialized = true;
+      Object.keys(nearTrackIds).forEach(trackId => {
+        if (!nextNearTrackIds[trackId]) delete nearTrackIds[trackId];
+      });
+      Object.keys(nextNearTrackIds).forEach(trackId => {
+        if (!nearTrackIds[trackId]) nearTrackIds[trackId] = true;
+      });
+
+      tracksVisibilityState.initialized = true;
+    });
   });
 
   return <>
@@ -508,7 +521,7 @@ function TracksOnTrackMode({ track, trackId }: { track: Track, trackId: string }
   const { editingTrackId, beginCant, endCant, tracksIsEditing, editingTrackIds, isOffsetting } = useSnapshot(tracksSubMenuState);
   const { isEditingZone: constructionEditing, selectedZoneId: constructionEditingZoneId, isEditingTunnel: tunnelEditing, selectedTunnelId: tunnelEditingId } = useSnapshot(constructionState);
   const { gradientPoints, trackIds: verticalCurveTrackIds, isEditing: isEditingVerticalCurve } = useSnapshot(verticalCurveEditState, { sync: true });
-  const switches = useSnapshot(store.data.switches);
+  const switches = useStoreData("switches");
   const { isPlacing: isSwitchPlacing } = useSnapshot(switchPlacementState);
   const { nearTrackIds, initialized } = useSnapshot(tracksVisibilityState);
   const { showTrackModels } = useSceneVisibility();
@@ -749,9 +762,12 @@ function TracksOnTrackMode({ track, trackId }: { track: Track, trackId: string }
 
           const isFirstAssignment = !zone.trackId;
           const assignedTrack = store.data.tracks[trackId];
-          store.data.constructionZones[constructionEditingZoneId] = isFirstAssignment && assignedTrack
+          const nextZone = isFirstAssignment && assignedTrack
             ? { ...zone, trackId, startLength: 0, endLength: assignedTrack.length }
             : { ...zone, trackId };
+          store.data.constructionZones[constructionEditingZoneId] = nextZone;
+          if (socket && socket.readyState === WebSocket.OPEN)
+            send(socket, MessageCode.FROM_CLIENT_SET_PROP, [["constructionZones", nextZone.id], nextZone]);
           return;
         }
 
@@ -762,9 +778,12 @@ function TracksOnTrackMode({ track, trackId }: { track: Track, trackId: string }
 
           const isFirstAssignment = !tunnel.trackId;
           const assignedTrack = store.data.tracks[trackId];
-          store.data.tunnels[tunnelEditingId] = isFirstAssignment && assignedTrack
+          const nextTunnel = isFirstAssignment && assignedTrack
             ? { ...tunnel, trackId, startLength: 0, endLength: assignedTrack.length }
             : { ...tunnel, trackId };
+          store.data.tunnels[tunnelEditingId] = nextTunnel;
+          if (socket && socket.readyState === WebSocket.OPEN)
+            send(socket, MessageCode.FROM_CLIENT_SET_PROP, [["tunnels", nextTunnel.id], nextTunnel]);
           return;
         }
 
@@ -866,7 +885,7 @@ function TracksOnTrackMode({ track, trackId }: { track: Track, trackId: string }
 
 function TracksOnSwitchMode({ track, trackId }: { track: Track, trackId: string }) {
   const { gradientPoints, trackIds: verticalCurveTrackIds, isEditing: isEditingVerticalCurve } = useSnapshot(verticalCurveEditState, { sync: true });
-  const { switches } = useSnapshot(store.data);
+  const switches = useStoreData("switches");
 
   const { lengthOfPoints, previewGradients } = getLengthOfPoints(track, true, trackId, gradientPoints, verticalCurveTrackIds, isEditingVerticalCurve, []);
   const points = lengthOfPoints.map(length => getPosition(track, length, previewGradients));
@@ -1120,12 +1139,12 @@ function useTrackColorOnTrackMode(trackId: string) {
   const { hoveredTracks, selectedTrackIds, pointingOnTrack } = useSnapshot(tracksState);
   const { sections, selectingDiagramSectionIndex, selectingRouteIndex, tracksIsEditing: diagramTracksIsEditing } = useSnapshot(diagramsTabPanelState);
   const { focusedNextTrackIndex, nextTrackIds } = useSnapshot(editTracksInDiagramState);
-  const { tracks } = useSnapshot(store.data);
-  const { switches } = useSnapshot(store.data);
+  const tracks = useStoreData("tracks");
+  const switches = useStoreData("switches");
   const { isPlacing: isSwitchPlacing, mainTrackId } = useSnapshot(switchPlacementState);
   const { isEditingZone: constructionEditing, selectedZoneId: constructionEditingZoneId, isEditingTunnel: tunnelEditing, selectedTunnelId: tunnelEditingId } = useSnapshot(constructionState);
-  const { constructionZones } = useSnapshot(store.data);
-  const { tunnels } = useSnapshot(store.data);
+  const constructionZones = useStoreData("constructionZones");
+  const tunnels = useStoreData("tunnels");
 
   if (isAddingCurve) return "#888";
 

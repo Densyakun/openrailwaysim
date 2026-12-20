@@ -3,8 +3,9 @@ import { CabFormatType, CabStateType, UIOneHandleMasterControllerConfig } from '
 import { socket } from '../Client';
 import { trainsState } from '@/lib/client/trains';
 import { MessageCode, send } from '@/lib/ws';
-import { useSnapshot } from 'valtio';
+
 import { store } from '@/lib/game';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 export function MasterControllerSlider({ value, uiOneHandleMasterControllerConfig, setValue }: { value: number, uiOneHandleMasterControllerConfig: UIOneHandleMasterControllerConfig, setValue: (newValue: number) => void }) {
   const { marks, maxValue, nValue, stepRangeList, steps } = uiOneHandleMasterControllerConfig;
@@ -130,7 +131,7 @@ export default function MasterController({
   cabFormat: CabFormatType;
   cabState: CabStateType;
 }) {
-  const { oneHandleMasterControllerUIConfigs } = useSnapshot(store.data);
+  const oneHandleMasterControllerUIConfigs = useStoreData("oneHandleMasterControllerUIConfigs");
 
   const uiOptionId = cabFormat.oneHandleMasterControllerUIConfigId;
   const value = cabState.masterControllerValue;

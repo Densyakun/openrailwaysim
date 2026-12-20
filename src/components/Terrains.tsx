@@ -6,9 +6,9 @@ import FeatureObject from './FeatureObject'
 import SlopeBlendMaterial from './SlopeBlendMaterial'
 import distance from "@turf/distance"
 import { useSnapshot } from "valtio"
-import { terrainLodState, terrainsState } from "@/lib/client/terrains"
+import { terrainsState } from "@/lib/client/terrains"
 import { guiState } from "@/lib/client/gui"
-import { MeshDiscardMaterial, Plane } from "@react-three/drei"
+import { Html, MeshDiscardMaterial, Plane } from "@react-three/drei"
 import { store } from "@/lib/game"
 import { useSceneVisibility } from "@/lib/client/sceneVisibility"
 import { getRelativePosition, getRotation } from "@/lib/gis"
@@ -28,7 +28,8 @@ import {
   terrainCsgRevisionState,
 } from "@/src/workers/terrainCsgManager"
 import { Position } from "geojson"
-import { cameraControlsState } from "./cameras-and-controls/CameraControls"
+import { measurePerformance } from "@/lib/client/performance"
+import { useStoreData } from "@/lib/client/useStoreData";
 
 function getTileMatrix(tileX: number, tileY: number, originCoordinate: Position) {
   const coordinate = merc.ll([tileX * 256, tileY * 256], terrainZoom)
@@ -53,11 +54,13 @@ function getTileBounds(tileX: number, tileY: number, originCoordinate: Position)
   return bounds
 }
 
+const TERRAIN_MAX_VIEW_DISTANCE = 8000;
+
 function getTerrainLodStep(distance: number, currentStep: number) {
   const resolve = (margin: number) => {
-    if (distance < 1200 * margin) return 1;
-    if (distance < 2500 * margin) return 2;
-    if (distance < 5000 * margin) return 4;
+    if (distance < 500 * margin) return 1;
+    if (distance < 1500 * margin) return 2;
+    if (distance < 3500 * margin) return 4;
     return 8;
   };
 
@@ -66,26 +69,6 @@ function getTerrainLodStep(distance: number, currentStep: number) {
   return next > currentStep
     ? Math.min(next, resolve(1.15))
     : Math.max(next, resolve(0.85));
-}
-
-function TerrainLodTracker({ enabled }: { enabled: boolean }) {
-  const { camera } = useThree();
-
-  useEffect(() => {
-    if (!enabled) return;
-
-    const update = () => {
-      const distance = camera.position.distanceTo(cameraControlsState.target);
-      const nextStep = getTerrainLodStep(distance, terrainLodState.step);
-      if (nextStep !== terrainLodState.step) terrainLodState.step = nextStep;
-    };
-
-    update();
-    const interval = setInterval(update, 750);
-    return () => clearInterval(interval);
-  }, [camera, enabled]);
-
-  return null;
 }
 
 function TerrainTile({
@@ -109,12 +92,12 @@ function TerrainTile({
   originCoordinate: Position;
   interactive: boolean;
 }) {
-  const { hoveredTileX, hoveredTileY, selectedTileX, selectedTileY } = useSnapshot(terrainsState);
-  const { step: lodStep } = useSnapshot(terrainLodState);
+  const { hoveredTileX, hoveredTileY, selectedTileX, selectedTileY, showLodDebug } = useSnapshot(terrainsState);
   const { selectedTab } = useSnapshot(guiState);
   const { revision } = useSnapshot(terrainCsgRevisionState);
   const { isEditingZone, isEditingTunnel } = useSnapshot(constructionState);
   const isEditingConstruction = isEditingZone || isEditingTunnel;
+  const camera = useThree(state => state.camera);
 
   const isHovered = hoveredTileX === tileX && hoveredTileY === tileY;
   const isSelected = selectedTileX === tileX && selectedTileY === tileY;
@@ -126,19 +109,47 @@ function TerrainTile({
     { units: 'meters' }
   );
 
+  const tileCenter = useMemo(() => getRelativePosition(
+    merc.ll([(tileX + 0.5) * 256, (tileY + 0.5) * 256], terrainZoom),
+    originCoordinate,
+  ), [tileX, tileY, originCoordinate]);
+
+  const [tileLod, setTileLod] = useState<{ step: number; hidden: boolean }>({
+    step: 8,
+    hidden: false,
+  });
+  const { step: lodStep, hidden } = tileLod;
+
+  useEffect(() => {
+    const update = () => {
+      const tileDistance = camera.position.distanceTo(tileCenter);
+      const horizontalDistance = Math.hypot(
+        camera.position.x - tileCenter.x,
+        camera.position.z - tileCenter.z,
+      );
+      setTileLod(current => {
+        const nextStep = getTerrainLodStep(tileDistance, current.step);
+        const nextHidden = horizontalDistance > TERRAIN_MAX_VIEW_DISTANCE;
+        if (nextStep === current.step && nextHidden === current.hidden) return current;
+        return { step: nextStep, hidden: nextHidden };
+      });
+    };
+
+    update();
+    const interval = setInterval(update, 200);
+    return () => clearInterval(interval);
+  }, [camera, tileCenter]);
+
+  // CSG対象のタイルは高解像度のベース地形を作らず、CSG結果が来るまで粗い地形を表示する
+  const baseLodStep = brushes && brushes.length > 0 ? 8 : lodStep;
   const baseGeometry = useMemo(
-    () => buildTerrainGeometry(heightmap, terrainSize, eastHeightmap, southHeightmap, southeastHeightmap, lodStep),
-    [heightmap, terrainSize, eastHeightmap, southHeightmap, southeastHeightmap, lodStep],
+    () => measurePerformance("Terrain base geometry", () => hidden
+      ? null
+      : buildTerrainGeometry(heightmap, terrainSize, eastHeightmap, southHeightmap, southeastHeightmap, baseLodStep)),
+    [hidden, heightmap, terrainSize, eastHeightmap, southHeightmap, southeastHeightmap, baseLodStep],
   );
 
   const [csgGeometry, setCsgGeometry] = useState<THREE.BufferGeometry | null>(null);
-  const previousLodStep = useRef(lodStep);
-
-  useEffect(() => {
-    if (previousLodStep.current === lodStep) return;
-    previousLodStep.current = lodStep;
-    setCsgGeometry(null);
-  }, [lodStep]);
 
   const previousBaseGeometry = useRef<THREE.BufferGeometry | null>(null);
   useEffect(() => {
@@ -155,7 +166,7 @@ function TerrainTile({
   }, [csgGeometry]);
 
   useEffect(() => {
-    if (revision === 0 || !brushes || brushes.length === 0) {
+    if (hidden || revision === 0 || !brushes || brushes.length === 0) {
       setCsgGeometry(null);
       return;
     }
@@ -178,11 +189,13 @@ function TerrainTile({
     }).then(result => {
       if (cancelled || !result) return;
 
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.BufferAttribute(result.position, 3));
-      geometry.setAttribute('uv', new THREE.BufferAttribute(result.uv, 2));
-      geometry.setAttribute('normal', new THREE.BufferAttribute(result.normal, 3));
-      setCsgGeometry(geometry);
+      measurePerformance("Terrain CSG geometry", () => {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.BufferAttribute(result.position, 3));
+        geometry.setAttribute('uv', new THREE.BufferAttribute(result.uv, 2));
+        geometry.setAttribute('normal', new THREE.BufferAttribute(result.normal, 3));
+        setCsgGeometry(geometry);
+      });
     }).catch(error => {
       console.error('地形CSGの適用に失敗しました', error);
     });
@@ -191,6 +204,7 @@ function TerrainTile({
       cancelled = true;
     };
   }, [
+    hidden,
     revision,
     brushes,
     heightmap,
@@ -204,9 +218,24 @@ function TerrainTile({
     originCoordinate,
   ]);
 
-  const geometry = csgGeometry ?? baseGeometry;
+  if (hidden && !showLodDebug) return null;
+
+  const geometry = hidden ? null : csgGeometry ?? baseGeometry;
+  const centerHeight = heightmap[Math.floor(heightmap.length / 2)]?.[
+    Math.floor((heightmap[0]?.length ?? 0) / 2)
+  ] ?? 0;
+  const debugColor = hidden
+    ? '#9e9e9e'
+    : lodStep === 1
+      ? '#ff5252'
+      : lodStep === 2
+        ? '#ffb300'
+        : lodStep === 4
+          ? '#ffee58'
+          : '#69f0ae';
 
   return <FeatureObject coordinate={merc.ll([tileX * 256, tileY * 256], terrainZoom)}>
+    {geometry && <>
     <mesh
       receiveShadow
       geometry={geometry}
@@ -263,15 +292,38 @@ function TerrainTile({
         <meshStandardMaterial />
       </Plane>
     }
+    </>}
+    {showLodDebug &&
+      <Html
+        position={[terrainSize / 2, centerHeight + 20, terrainSize / 2]}
+        center
+        zIndexRange={[10, 0]}
+        style={{ pointerEvents: 'none' }}
+      >
+        <div style={{
+          padding: '2px 5px',
+          borderRadius: 3,
+          border: `1px solid ${debugColor}`,
+          background: 'rgba(0,0,0,0.75)',
+          color: debugColor,
+          font: '11px/1.3 monospace',
+          whiteSpace: 'nowrap',
+          pointerEvents: 'none',
+          userSelect: 'none',
+        }}>
+          {tileX},{tileY} LOD{lodStep}{geometry ? ' CSG' : ''}{hidden ? ' HIDDEN' : ''}
+        </div>
+      </Html>
+    }
   </FeatureObject>;
 }
 
 export default function Terrains() {
-  const terrains = useSnapshot(store.data.terrains);
-  const originCoordinate = useSnapshot(store.data.originCoordinate);
-  const constructionZones = useSnapshot(store.data.constructionZones);
-  const tunnels = useSnapshot(store.data.tunnels);
-  const tracks = useSnapshot(store.data.tracks);
+  const terrains = useStoreData("terrains");
+  const originCoordinate = useStoreData("originCoordinate");
+  const constructionZones = useStoreData("constructionZones");
+  const tunnels = useStoreData("tunnels");
+  const tracks = useStoreData("tracks");
   const { isVisible } = useSnapshot(terrainsState);
   const { selectedTab } = useSnapshot(guiState);
   const { showTerrains } = useSceneVisibility();
@@ -316,7 +368,7 @@ function TerrainsContent({
     terrainsState.selectedTileY = -1;
   }, [isEditing]);
 
-  const computedBrushes = useMemo(() => {
+  const computedBrushes = useMemo(() => measurePerformance("Terrain brush build", () => {
     if (isEditing) return stableBrushes.current;
     return [
       ...createConstructionTerrainBrushes(
@@ -327,7 +379,7 @@ function TerrainsContent({
       ),
       ...createTunnelTerrainBrushes(tunnels, tracks),
     ];
-  }, [isEditing, constructionZones, tunnels, tracks, originCoordinate, terrains]);
+  }), [isEditing, constructionZones, tunnels, tracks, originCoordinate, terrains]);
 
   useEffect(() => {
     if (!isEditing) stableBrushes.current = computedBrushes;
@@ -337,10 +389,10 @@ function TerrainsContent({
 
   useEffect(() => {
     if (isEditing) return;
-    publishTerrainCsgBrushes(allBrushes);
+    measurePerformance("Terrain CSG publish", () => publishTerrainCsgBrushes(allBrushes));
   }, [allBrushes, isEditing]);
 
-  const brushesByTile = useMemo(() => {
+  const brushesByTile = useMemo(() => measurePerformance("Terrain brush tiles", () => {
     const result = new Map<string, ConstructionTerrainBrush[]>();
     if (allBrushes.length === 0) return result;
 
@@ -355,10 +407,9 @@ function TerrainsContent({
     }
 
     return result;
-  }, [allBrushes, terrains, originCoordinate]);
+  }), [allBrushes, terrains, originCoordinate]);
 
   return <>
-    <TerrainLodTracker enabled={visible} />
     <group visible={visible}>
       {Object.keys(terrains).map(tileY_ =>
         <React.Fragment key={tileY_}>

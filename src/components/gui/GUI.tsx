@@ -9,7 +9,7 @@ import ImportExportIcon from '@mui/icons-material/ImportExport';
 import TerrainIcon from '@mui/icons-material/Terrain';
 import TrainIcon from '@mui/icons-material/Train';
 import PlatformIcon from '@mui/icons-material/Train';
-import { useSnapshot } from 'valtio';
+import { subscribe, useSnapshot } from 'valtio';
 import TimeChip from '../TimeChip';
 import { Alert, IconButton, Paper, Snackbar, Stack, ToggleButton, ToggleButtonGroup, Tooltip } from '@mui/material';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
@@ -28,6 +28,8 @@ import { useEffect } from 'react';
 import { trainsState } from '@/lib/client/trains';
 import DiagramsTabPanel from './DiagramsTabPanel';
 import CameraPositionChip from '../CameraPositionChip';
+import FpsChip from '../FpsChip';
+import PerformanceDetailPanel from '../PerformanceDetailPanel';
 import TerrainsTabPanel from './TerrainsTabPanel';
 import SwitchPlacementPanel from './SwitchPlacementPanel';
 import { store } from '@/lib/game';
@@ -42,8 +44,6 @@ const horizontalScrollSx = {
 } as const;
 
 function TopInfo() {
-  const { selectedTab, panelOpen } = useSnapshot(guiState);
-
   return <Box sx={{
     width: "100%",
     maxWidth: "100%",
@@ -60,17 +60,7 @@ function TopInfo() {
       <ConnectionChip />
       <TimeChip />
       <CameraPositionChip />
-      {selectedTab && (
-        <Tooltip title={panelOpen ? 'メニューを隠す' : 'メニューを表示'}>
-          <IconButton
-            size="small"
-            onClick={() => { guiState.panelOpen = !guiState.panelOpen; }}
-            sx={{ color: 'white', bgcolor: 'rgba(0,0,0,0.5)' }}
-          >
-            {panelOpen ? <KeyboardArrowUpIcon fontSize="small" /> : <KeyboardArrowDownIcon fontSize="small" />}
-          </IconButton>
-        </Tooltip>
-      )}
+      <FpsChip />
     </Stack>
   </Box>;
 }
@@ -135,31 +125,28 @@ const menuComponents: {
 };
 
 export default function GUI() {
-  const { selectedTab, alignItems } = useSnapshot(guiState);
+  const { selectedTab, panelOpen } = useSnapshot(guiState);
   const { activeTrainId } = useSnapshot(trainsState);
-  const { trains } = useSnapshot(store.data);
   const { showSaveSuccess, saveNotificationMessage } = useSnapshot(clientState);
+  const hideTabBar = selectedTab === "trains" && !!activeTrainId;
 
   useEffect(() => {
-    guiState.alignItems = "center";
-  }, [selectedTab]);
+    const checkMissingTrains = () => {
+      if (trainsState.activeTrainId && !store.data.trains[trainsState.activeTrainId]) {
+        trainsState.activeTrainId = "";
+        trainsState.activeBodyIndex = -1;
+        trainsState.isCabView = false;
+      }
+      if (trainsState.selectedTrainId && !store.data.trains[trainsState.selectedTrainId]) {
+        trainsState.selectedTrainId = "";
+        trainsState.selectedBodyIndex = -1;
+        trainsState.isCameraFollowing = false;
+      }
+    };
 
-  useEffect(() => {
-    if (activeTrainId && !trains[activeTrainId]) {
-      trainsState.activeTrainId = "";
-      trainsState.activeBodyIndex = -1;
-      trainsState.isCabView = false;
-    }
-  }, [activeTrainId, trains]);
-
-  useEffect(() => {
-    const { selectedTrainId } = trainsState;
-    if (selectedTrainId && !trains[selectedTrainId]) {
-      trainsState.selectedTrainId = "";
-      trainsState.selectedBodyIndex = -1;
-      trainsState.isCameraFollowing = false;
-    }
-  }, [trains]);
+    checkMissingTrains();
+    return subscribe(store.data.trains, checkMissingTrains);
+  }, [activeTrainId]);
 
   return <Stack
     justifyContent="space-between"
@@ -175,35 +162,52 @@ export default function GUI() {
     }}
   >
     <SaveLoadingOverlay />
+    <PerformanceDetailPanel />
     <TopInfo />
     <Stack
       justifyContent="flex-end"
-      alignItems={alignItems}
       sx={{
         width: '100%',
         flexGrow: 1,
         flexShrink: 1,
         minHeight: 0,
         maxHeight: 'calc(100dvh - 96px)',
-        p: 1,
+        p: { xs: 0.75, sm: 1 },
         boxSizing: 'border-box',
+        alignItems: 'center',
+        '@media (min-width:900px), (orientation: landscape) and (max-height: 600px)': {
+          alignItems: 'flex-start',
+        },
       }}
     >
       <Box sx={{
-        maxWidth: 'min(480px, 90vw)',
+        maxWidth: {
+          xs: 'min(350px, calc(100vw - 16px))',
+          md: 'min(360px, 32vw)',
+        },
         width: 'fit-content',
-        maxHeight: '70dvh',
+        maxHeight: {
+          xs: '48dvh',
+          sm: '52dvh',
+          md: 'calc(100dvh - 110px)',
+        },
         display: 'flex',
         flexDirection: 'column',
+        overflowY: 'auto',
+        overflowX: 'hidden',
         '& > *': {
-          maxWidth: 'min(480px, 90vw)',
+          maxWidth: '100% !important',
           boxSizing: 'border-box',
-        }
+        },
+        '@media (orientation: landscape) and (max-height: 600px)': {
+          maxWidth: 'min(340px, 38vw)',
+          maxHeight: 'calc(100dvh - 92px)',
+        },
       }}>
         {guiState.panelOpen && selectedTab && menuComponents[selectedTab].component && menuComponents[selectedTab].component}
       </Box>
     </Stack>
-    {(selectedTab !== "trains" || !activeTrainId) &&
+    {(!hideTabBar || selectedTab) &&
       <Paper elevation={0} sx={{
         m: 0.5,
         mb: 'calc(4px + env(safe-area-inset-bottom))',
@@ -211,29 +215,49 @@ export default function GUI() {
         flexShrink: 0,
         pointerEvents: 'auto',
         userSelect: 'none',
-        ...horizontalScrollSx,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 0.5,
+        overflow: 'hidden',
       }}>
-        <ToggleButtonGroup
-          sx={{ width: 'fit-content', mx: 'auto' }}
-          value={selectedTab}
-          exclusive
-          onChange={(
-            event: React.MouseEvent<HTMLElement>,
-            newValue: string | null,
-          ) =>
-            guiState.selectedTab = newValue || ""
-          }
-        >
-          {Object.keys(menuComponents).map(id => {
-            const { title, icon } = menuComponents[id];
+        {!hideTabBar && <Box sx={{
+          flexGrow: 1,
+          minWidth: 0,
+          ...horizontalScrollSx,
+        }}>
+          <ToggleButtonGroup
+            sx={{ width: 'fit-content', mx: 'auto' }}
+            value={selectedTab}
+            exclusive
+            onChange={(
+              event: React.MouseEvent<HTMLElement>,
+              newValue: string | null,
+            ) =>
+              guiState.selectedTab = newValue || ""
+            }
+          >
+            {Object.keys(menuComponents).map(id => {
+              const { title, icon } = menuComponents[id];
 
-            return <Tooltip key={id} title={title} disableInteractive>
-              <ToggleButton value={id} selected={selectedTab === id}>
-                {icon}
-              </ToggleButton>
-            </Tooltip>
-          })}
-        </ToggleButtonGroup>
+              return <Tooltip key={id} title={title} disableInteractive>
+                <ToggleButton value={id} selected={selectedTab === id}>
+                  {icon}
+                </ToggleButton>
+              </Tooltip>
+            })}
+          </ToggleButtonGroup>
+        </Box>}
+        {selectedTab && (
+          <Tooltip title={panelOpen ? 'メニューを隠す' : 'メニューを表示'}>
+            <IconButton
+              size="small"
+              onClick={() => { guiState.panelOpen = !guiState.panelOpen; }}
+              sx={{ color: 'white', flexShrink: 0, mx: 0.5 }}
+            >
+              {panelOpen ? <KeyboardArrowDownIcon fontSize="small" /> : <KeyboardArrowUpIcon fontSize="small" />}
+            </IconButton>
+          </Tooltip>
+        )}
       </Paper>
     }
     <Snackbar

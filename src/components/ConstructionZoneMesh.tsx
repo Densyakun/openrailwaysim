@@ -19,6 +19,7 @@ import {
 import { getTerrainHeightAt, HeightmapType } from '@/lib/terrain';
 import { Track, TransitionCurve } from '@/lib/tracks';
 import { Position } from 'geojson';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 function createTerrainSampler(
   originCoordinate: Position,
@@ -146,10 +147,10 @@ function ConstructionZoneItem({
 }
 
 export default function ConstructionZones() {
-  const constructionZones = useSnapshot(store.data.constructionZones);
-  const originCoordinate = useSnapshot(store.data.originCoordinate);
-  const terrains = useSnapshot(store.data.terrains);
-  const tracks = useSnapshot(store.data.tracks);
+  const constructionZones = useStoreData("constructionZones");
+  const originCoordinate = useStoreData("originCoordinate");
+  const terrains = useStoreData("terrains");
+  const tracks = useStoreData("tracks");
   const { showConstructionZones, showConstructionSolids } = useSceneVisibility();
 
   const terrainHeightAt = useMemo(

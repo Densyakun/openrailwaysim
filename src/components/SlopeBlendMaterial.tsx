@@ -4,6 +4,9 @@ import { shaderMaterial } from "@react-three/drei";
 import { Texture, TextureLoader } from "three";
 import { useRef } from "react";
 import { lightingState } from "@/lib/client/lighting";
+import { measurePerformance } from "@/lib/client/performance";
+
+const sunPosition = new THREE.Vector3();
 
 const SlopeBlendMaterial = shaderMaterial(
   {
@@ -79,16 +82,18 @@ export default function SlopeBlendMaterialComponent() {
   });
 
   useFrame(() => {
-    if (!ref.current) return;
-    const y = Math.sin(lightingState.elevation);
-    const sunPos = new THREE.Vector3(
-      Math.sin(lightingState.azimuth) * Math.cos(lightingState.elevation),
-      y,
-      -Math.cos(lightingState.azimuth) * Math.cos(lightingState.elevation)
-    ).normalize();
-    ref.current.uLightDir = sunPos.toArray();
-    ref.current.uAmbientIntensity = 0.15 + (y + 1) * 0.3;
-    ref.current.uDirectionalIntensity = Math.max(0, Math.min(1, y * 6));
+    measurePerformance("Terrain slope material", () => {
+      if (!ref.current) return;
+      const y = Math.sin(lightingState.elevation);
+      sunPosition.set(
+        Math.sin(lightingState.azimuth) * Math.cos(lightingState.elevation),
+        y,
+        -Math.cos(lightingState.azimuth) * Math.cos(lightingState.elevation)
+      ).normalize();
+      ref.current.uLightDir = sunPosition.toArray();
+      ref.current.uAmbientIntensity = 0.15 + (y + 1) * 0.3;
+      ref.current.uDirectionalIntensity = Math.max(0, Math.min(1, y * 6));
+    });
   });
 
   return <slopeBlendMaterial ref={ref} tFlat={flatTexture} tSlope={slopeTexture} />;

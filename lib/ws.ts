@@ -1,5 +1,5 @@
 import { Path, PathValue, SerializableORSAppDataType } from "./game";
-import type { TerrainCsgCacheSaveData } from "./terrainCsgCache";
+import type { TerrainCsgCacheEntry, TerrainCsgCacheSaveData } from "./terrainCsgCache";
 
 // 型推論のために、サーバーで使用するwsライブラリのWebSocketと、クライアントで使用するWebSocketに共通する型を定義する
 type SendableCommonSocket = {
@@ -35,6 +35,8 @@ export enum MessageCode {
   FROM_CLIENT_LOAD_SAVE_URL,
   FROM_SERVER_LOAD_SAVE_URL_RESULT,
   FROM_SERVER_CURRENT_SAVE_URL,
+  FROM_CLIENT_TERRAIN_CSG_REQUEST,
+  FROM_SERVER_TERRAIN_CSG_RESULT,
 }
 
 // TODO 値に型パラメータを使えないため、直接MessageValueMapを参照する場合に、型推論が詳細に行われないのを修正する
@@ -75,6 +77,19 @@ export type MessageValueMap = {
     number,
     { ok: true; result?: unknown } | { ok: false; error: string },
   ];
+  [MessageCode.FROM_CLIENT_TERRAIN_CSG_REQUEST]: {
+    requestId: number;
+    tileX: number;
+    tileY: number;
+    step: number;
+  };
+  [MessageCode.FROM_SERVER_TERRAIN_CSG_RESULT]: {
+    requestId: number;
+    key?: string;
+    entry?: TerrainCsgCacheEntry;
+    skipped?: boolean;
+    error?: string;
+  };
 };
 
 // valueの子の型パラメータを使って型推論を行う場合のメッセージコードのオーバーロード

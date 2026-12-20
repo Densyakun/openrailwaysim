@@ -9,6 +9,7 @@ import { useEffect, useState } from "react";
 import { TIME_IS_NOT_SET } from "@/lib/diagram";
 import { MessageCode, send } from "@/lib/ws";
 import { store } from "@/lib/game";
+import { useStoreData } from "@/lib/client/useStoreData";
 
 const formState = proxy<{
   scheduledRouteIndex: string;
@@ -126,7 +127,7 @@ function DiagramCurveEditor() {
 }
 
 function SectionEditor() {
-  const { diagrams } = useSnapshot(store.data);
+  const diagrams = useStoreData("diagrams");
   const { scheduledRouteIndex, passTime, stopTime, isPasses } = useSnapshot(formState, { sync: true });
   const {
     diagramCurves,

@@ -2,7 +2,7 @@ import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import DepartureBoardIcon from '@mui/icons-material/DepartureBoard';
 import RouteIcon from '@mui/icons-material/Route';
 import TrainIcon from '@mui/icons-material/Train';
-import { useSnapshot } from 'valtio';
+
 import DataMenu from './DataMenu';
 import { Button, IconButton, Paper, Stack, TextField, Tooltip, Typography } from '@mui/material';
 import { Controller } from 'react-hook-form';
@@ -11,6 +11,7 @@ import { diagramsTabPanelState, resetEditingDiagramState } from '@/lib/client/di
 import { Diagram, DiagramSection } from '@/lib/diagram';
 import { MessageCode, send } from '@/lib/ws';
 import { store } from '@/lib/game';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 type DiagramForm = {
   id: string;
@@ -20,7 +21,7 @@ type DiagramForm = {
 };
 
 export default function DiagramTable() {
-  const { diagrams } = useSnapshot(store.data);
+  const diagrams = useStoreData("diagrams");
 
   return <Paper square sx={{
     width: "100%",

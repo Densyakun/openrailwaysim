@@ -1,3 +1,4 @@
+import { Profiler } from 'react'
 import { Canvas } from '@react-three/fiber'
 import Cameras from './cameras-and-controls/Cameras'
 import CameraControls from './cameras-and-controls/CameraControls'
@@ -14,6 +15,7 @@ import Tunnels from './TunnelMesh'
 import Platforms from './PlatformMesh'
 import WorldModels from './WorldModels'
 import Client from './Client'
+import PerformanceFrameStats from './PerformanceFrameStats'
 import { ErrorBoundary } from 'react-error-boundary'
 import { useSnapshot } from 'valtio'
 import { trainsTabPanelState } from '@/lib/client/trains'
@@ -25,6 +27,11 @@ import PostProcessing from './PostProcessing'
 import OsmBBox from './OsmBBox'
 import OsmPreview from './OsmPreview'
 import { clientState } from '@/lib/client/client'
+import { recordPerformance } from '@/lib/client/performance'
+
+function handleProfilerRender(id: string, _phase: string, actualDuration: number) {
+  recordPerformance(`Render ${id}`, actualDuration);
+}
 
 export default function CanvasContainer() {
   const { editingTrainFormat } = useSnapshot(trainsTabPanelState);
@@ -48,23 +55,24 @@ export default function CanvasContainer() {
       <CameraControls />
       <SunAndSky />
       <Client />
+      <PerformanceFrameStats />
       {isPreviewMode ? (
         <TrainFormatPreview format={editingTrainFormat as TrainFormat} />
       ) : (
         <>
           <OsmBBox />
           <OsmPreview />
-          <FeatureCollections />
-          <Buildings />
-          <Tracks />
-          <Trains />
-          <ConstructionZones />
-          <ConstructionCrossSections />
-          <Tunnels />
-          <Platforms />
-          <WorldModels />
-          <Terrains />
-          <TerrainGenerator />
+          <Profiler id="FeatureCollections" onRender={handleProfilerRender}><FeatureCollections /></Profiler>
+          <Profiler id="Buildings" onRender={handleProfilerRender}><Buildings /></Profiler>
+          <Profiler id="Tracks" onRender={handleProfilerRender}><Tracks /></Profiler>
+          <Profiler id="Trains" onRender={handleProfilerRender}><Trains /></Profiler>
+          <Profiler id="ConstructionZones" onRender={handleProfilerRender}><ConstructionZones /></Profiler>
+          <Profiler id="ConstructionCrossSections" onRender={handleProfilerRender}><ConstructionCrossSections /></Profiler>
+          <Profiler id="Tunnels" onRender={handleProfilerRender}><Tunnels /></Profiler>
+          <Profiler id="Platforms" onRender={handleProfilerRender}><Platforms /></Profiler>
+          <Profiler id="WorldModels" onRender={handleProfilerRender}><WorldModels /></Profiler>
+          <Profiler id="Terrains" onRender={handleProfilerRender}><Terrains /></Profiler>
+          <Profiler id="TerrainGenerator" onRender={handleProfilerRender}><TerrainGenerator /></Profiler>
         </>
       )}
       {enableBloom && <PostProcessing />}

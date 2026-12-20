@@ -11,6 +11,7 @@ import { FeatureAt, equalFeatureAt, getRelativePosition, gisState } from '@/lib/
 import { isFeatureGeometryVisible, featureCollectionViewState } from '@/lib/client/featureCollections'
 import { featureCollectionsTabPanelState } from './gui/FeatureCollectionsTabPanel'
 import { store } from '@/lib/game'
+import { useStoreData } from "@/lib/client/useStoreData";
 
 export type GeoJsonFeatureCollectionEntry = {
   id: string;
@@ -248,7 +249,7 @@ export default function GeoJsonFeatureCollection({
   pointColor?: string;
   autoLabelLimit?: number;
 }) {
-  const { originCoordinate } = useSnapshot(store.data);
+  const originCoordinate = useStoreData("originCoordinate");
   const {
     showLineStrings, showPoints, showPolygons, showOthers, pointLabelMode,
   } = useSnapshot(featureCollectionViewState);

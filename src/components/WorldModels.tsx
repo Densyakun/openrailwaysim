@@ -5,6 +5,7 @@ import { useGLTF } from '@react-three/drei';
 import { store } from '@/lib/game';
 import { platformsState } from '@/lib/client/platforms';
 import { WorldModel } from '@/lib/platforms';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 function WorldModelMesh({ model }: { model: WorldModel }) {
   const { selectedWorldModelId } = useSnapshot(platformsState);
@@ -114,7 +115,7 @@ function GLTFModelLoader({ model }: { model: WorldModel }) {
 }
 
 export default function WorldModels() {
-  const { worldModels } = useSnapshot(store.data);
+  const worldModels = useStoreData("worldModels");
 
   return (
     <group>

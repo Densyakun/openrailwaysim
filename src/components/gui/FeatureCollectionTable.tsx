@@ -17,9 +17,10 @@ import { PerspectiveCamera } from 'three';
 import { cameraControlsState } from '../cameras-and-controls/CameraControls';
 import { MessageCode, send } from '@/lib/ws';
 import { store } from '@/lib/game';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 export default function FeatureCollectionTable() {
-  const { featureCollections } = useSnapshot(store.data);
+  const featureCollections = useStoreData("featureCollections");
   const { visibleFeatureCollections } = useSnapshot(clientState);
 
   return <Paper square sx={{

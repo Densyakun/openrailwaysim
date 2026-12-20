@@ -3,175 +3,42 @@ import { Path, SerializableORSAppDataType, createAppData, orsAppDataTypeId, seri
 import { switchTrack } from "@/lib/tracks";
 import { fetchHeightmap } from "@/lib/terrain";
 import { relocateTrainsForTimeChange } from "@/lib/diagram";
-import { ORSAppSaveDataType, getSaveData, normalizeSaveData, storeSaveData } from "@/lib/save";
-import {
-  TerrainCsgCacheSaveData,
-  exportTerrainCsgCache,
-  trimTerrainCsgCacheSaveData,
-} from "@/lib/terrainCsgCache";
+import { ORSAppSaveDataType, normalizeSaveData, storeSaveData } from "@/lib/save";
 import { deleteProp, setProp, subscribeStoreDependencies } from "@/lib/storeDependencies";
 import {
-  clearSharedSaveSource, fetchSaveSource, fetchSaveSourceJson, resolveSaveSource, setSharedSaveSource,
+  clearSharedSaveSource, fetchSaveSource, setSharedSaveSource,
 } from "@/lib/saveSource";
 
 export type LocalServerSocket = {
   send(data: string): void;
 };
 
-export type LocalStorageLike = {
-  readonly length: number;
-  key(index: number): string | null;
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-};
-
-const SAVE_PREFIX = "ors.local.save.";
-const CURRENT_SAVE_KEY = "ors.local.currentSave";
-
-function createMemoryStorage(): LocalStorageLike {
-  const map = new Map<string, string>();
-  return {
-    get length() {
-      return map.size;
-    },
-    key(index: number) {
-      return Array.from(map.keys())[index] ?? null;
-    },
-    getItem(key: string) {
-      return map.get(key) ?? null;
-    },
-    setItem(key: string, value: string) {
-      map.set(key, value);
-    },
-    removeItem(key: string) {
-      map.delete(key);
-    },
-  };
-}
-
-function getDefaultStorage(): LocalStorageLike {
-  try {
-    if (typeof localStorage !== "undefined")
-      return localStorage;
-  } catch {
-    // localStorage が無効な環境ではメモリ上に保存する
-  }
-  return createMemoryStorage();
-}
-
-let storage = getDefaultStorage();
 let initializePromise: Promise<void> | undefined;
 let unsubscribe: (() => void) | undefined;
-let currentSaveName = "";
 let currentSaveUrl = "";
 let username = "Anonymous";
 
 const userId = "local";
-
-function saveKey(name: string) {
-  const safeName = name.replace(/[\\/:*?"<>|]/g, "_");
-  return SAVE_PREFIX + encodeURIComponent(safeName);
-}
-
-function listSaves(): string[] {
-  const names: string[] = [];
-  for (let i = 0; i < storage.length; i++) {
-    const key = storage.key(i);
-    if (!key?.startsWith(SAVE_PREFIX)) continue;
-    try {
-      names.push(decodeURIComponent(key.slice(SAVE_PREFIX.length)));
-    } catch {
-      names.push(key.slice(SAVE_PREFIX.length));
-    }
-  }
-  return names.sort();
-}
 
 function applyResolvedSaveData(saveData: ORSAppSaveDataType, baseData: ORSAppSaveDataType, includes: string[]) {
   setSharedSaveSource(baseData, includes);
   storeSaveData(normalizeSaveData(saveData));
 }
 
-function serializeStateWithCache() {
-  return {
-    ...serialize(orsAppDataTypeId, store.data),
-    terrainCsgCache: exportTerrainCsgCache(),
-  };
-}
-
-function saveToStorage(name: string, terrainCsgCache?: TerrainCsgCacheSaveData): boolean {
-  try {
-    const cache = terrainCsgCache
-      ? trimTerrainCsgCacheSaveData(terrainCsgCache, 1_500_000)
-      : exportTerrainCsgCache(1_500_000);
-
-    const saveData = getSaveData({
-      excludeShared: true,
-      includeTerrainCsgCache: false,
-    });
-    saveData.terrainCsgCache = cache;
-
-    storage.setItem(saveKey(name), JSON.stringify(saveData));
-    currentSaveName = name;
-    currentSaveUrl = "";
-    storage.setItem(CURRENT_SAVE_KEY, name);
-    return true;
-  } catch (e) {
-    console.error(e);
-    return false;
-  }
-}
-
-async function loadFromStorage(name: string): Promise<boolean> {
-  const raw = storage.getItem(saveKey(name));
-  if (raw === null) return false;
-
-  try {
-    const saveData = JSON.parse(raw) as ORSAppSaveDataType;
-
-    if (Array.isArray(saveData.includes) && saveData.includes.length > 0) {
-      const source = `local-storage:${saveKey(name)}`;
-      const resolved = await resolveSaveSource(source, async currentSource =>
-        currentSource === source
-          ? saveData
-          : fetchSaveSourceJson(currentSource)
-      );
-      applyResolvedSaveData(resolved.data, resolved.baseData, resolved.includes);
-    } else {
-      clearSharedSaveSource();
-      storeSaveData(normalizeSaveData(saveData));
-    }
-
-    currentSaveName = name;
-    currentSaveUrl = "";
-    storage.setItem(CURRENT_SAVE_KEY, name);
-    return true;
-  } catch (e) {
-    clearSharedSaveSource();
-    console.error(e);
-    return false;
-  }
+function serializeState() {
+  // ローカルモードではサーバーとクライアントが同じキャッシュを共有しているため、
+  // terrainCsgCache をメッセージに含めない（再インポートでキャッシュが上書きされないようにする）
+  return serialize(orsAppDataTypeId, store.data);
 }
 
 async function loadFromUrl(url: string): Promise<void> {
   try {
     const resolved = await fetchSaveSource(url);
     applyResolvedSaveData(resolved.data, resolved.baseData, resolved.includes);
-    currentSaveName = "";
     currentSaveUrl = url;
-    storage.removeItem(CURRENT_SAVE_KEY);
   } catch (e) {
     clearSharedSaveSource();
     throw e;
-  }
-}
-
-function deleteFromStorage(name: string) {
-  storage.removeItem(saveKey(name));
-  if (currentSaveName === name) {
-    currentSaveName = "";
-    storage.removeItem(CURRENT_SAVE_KEY);
   }
 }
 
@@ -184,11 +51,6 @@ function initialize() {
 
   initializePromise = (async () => {
     unsubscribe = subscribeStoreDependencies();
-
-    // 前回使用したセーブデータがあれば復元する
-    const savedCurrentSave = storage.getItem(CURRENT_SAVE_KEY);
-    if (savedCurrentSave)
-      await loadFromStorage(savedCurrentSave);
   })();
 
   return initializePromise;
@@ -202,8 +64,8 @@ export async function connectLocalServer(socket: LocalServerSocket) {
 
   send(socket, MessageCode.FROM_SERVER_ADMIN_PASSWORD_REQUIRED, false);
   send(socket, MessageCode.FROM_SERVER_AUTH_RESULT, true);
-  send(socket, MessageCode.FROM_SERVER_STATE, serializeStateWithCache());
-  send(socket, MessageCode.FROM_SERVER_CURRENT_SAVE, currentSaveName);
+  send(socket, MessageCode.FROM_SERVER_STATE, serializeState());
+  send(socket, MessageCode.FROM_SERVER_CURRENT_SAVE, "");
   send(socket, MessageCode.FROM_SERVER_CURRENT_SAVE_URL, currentSaveUrl);
   sendUserList(socket);
 }
@@ -236,36 +98,8 @@ export function handleLocalServerMessage(
         send(socket, MessageCode.FROM_SERVER_ADMIN_AUTH_RESULT, true);
         break;
       case MessageCode.FROM_CLIENT_LIST_SAVES:
-        send(socket, MessageCode.FROM_SERVER_SAVE_LIST, listSaves());
+        send(socket, MessageCode.FROM_SERVER_SAVE_LIST, []);
         break;
-      case MessageCode.FROM_CLIENT_SAVE: {
-        const saveValue = value as string | {
-          name?: string;
-          terrainCsgCache?: TerrainCsgCacheSaveData;
-        };
-        const payload = typeof saveValue === "string"
-          ? { name: saveValue, terrainCsgCache: undefined }
-          : saveValue;
-        if (!payload?.name) break;
-        if (saveToStorage(payload.name, payload.terrainCsgCache)) {
-          send(socket, MessageCode.FROM_SERVER_CURRENT_SAVE, currentSaveName);
-          send(socket, MessageCode.FROM_SERVER_CURRENT_SAVE_URL, currentSaveUrl);
-        }
-        send(socket, MessageCode.FROM_SERVER_SAVE_COMPLETED);
-        break;
-      }
-      case MessageCode.FROM_CLIENT_LOAD_SAVE: {
-        if (typeof value !== "string" || !value) break;
-        void loadFromStorage(value).then(ok => {
-          if (!ok) return;
-
-          send(socket, MessageCode.FROM_SERVER_LOAD_COMPLETED);
-          send(socket, MessageCode.FROM_SERVER_CURRENT_SAVE, currentSaveName);
-          send(socket, MessageCode.FROM_SERVER_CURRENT_SAVE_URL, currentSaveUrl);
-          send(socket, MessageCode.FROM_SERVER_STATE, serializeStateWithCache());
-        });
-        break;
-      }
       case MessageCode.FROM_CLIENT_LOAD_SAVE_URL: {
         if (typeof value !== "string" || !value) break;
         const url = value.trim();
@@ -273,9 +107,9 @@ export function handleLocalServerMessage(
 
         void loadFromUrl(url).then(() => {
           send(socket, MessageCode.FROM_SERVER_LOAD_SAVE_URL_RESULT, { ok: true, url });
-          send(socket, MessageCode.FROM_SERVER_CURRENT_SAVE, currentSaveName);
+          send(socket, MessageCode.FROM_SERVER_CURRENT_SAVE, "");
           send(socket, MessageCode.FROM_SERVER_CURRENT_SAVE_URL, currentSaveUrl);
-          send(socket, MessageCode.FROM_SERVER_STATE, serializeStateWithCache());
+          send(socket, MessageCode.FROM_SERVER_STATE, serializeState());
         }).catch(error => {
           send(socket, MessageCode.FROM_SERVER_LOAD_SAVE_URL_RESULT, {
             ok: false,
@@ -283,13 +117,6 @@ export function handleLocalServerMessage(
             error: error instanceof Error ? error.message : String(error),
           });
         });
-        break;
-      }
-      case MessageCode.FROM_CLIENT_DELETE_SAVE: {
-        if (typeof value !== "string" || !value) break;
-        deleteFromStorage(value);
-        send(socket, MessageCode.FROM_SERVER_CURRENT_SAVE, currentSaveName);
-        send(socket, MessageCode.FROM_SERVER_CURRENT_SAVE_URL, currentSaveUrl);
         break;
       }
       case MessageCode.FROM_CLIENT_SWITCH_TRACK: {
@@ -333,16 +160,12 @@ export function handleLocalServerMessage(
 /**
  * テスト用にローカルサーバーの状態を初期化する。
  */
-export function resetLocalServer(options?: { storage?: LocalStorageLike }) {
+export function resetLocalServer() {
   unsubscribe?.();
   unsubscribe = undefined;
   initializePromise = undefined;
-  currentSaveName = "";
   currentSaveUrl = "";
   username = "Anonymous";
-  storage = options?.storage ?? getDefaultStorage();
   clearSharedSaveSource();
   store.data = createAppData();
 }
-
-export { createMemoryStorage };

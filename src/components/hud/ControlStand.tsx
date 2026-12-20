@@ -12,6 +12,7 @@ import Reverser from './Reverser';
 import { trainsState } from '@/lib/client/trains';
 import { DEFAULT_STOP_RANGE, DiagramTrackRoute, getTimeText, ROUTE_NOT_VIA, TIME_IS_NOT_SET } from '@/lib/diagram';
 import { MessageCode, send } from '@/lib/ws';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 const Box_ = Box as (props: {
   children?: React.ReactNode;
@@ -42,7 +43,7 @@ function StopDistanceText({ distance, train, cabFormat }: { distance: number; tr
 }
 
 function TrainDiagramCurve({ train, cabFormat }: { train: Train, cabFormat?: CabFormatType }) {
-  const { diagrams } = useSnapshot(store.data);
+  const diagrams = useStoreData("diagrams");
 
   if (!train.currentDiagramId)
     return <Paper>列車ダイヤ未設定</Paper>;
@@ -91,7 +92,8 @@ function TrainDiagramCurve({ train, cabFormat }: { train: Train, cabFormat?: Cab
 }
 
 export default function ControlStand() {
-  const { trains, trainFormats } = useSnapshot(store.data);
+  const trains = useStoreData("trains");
+  const trainFormats = useStoreData("trainFormats");
   useSnapshot(trainsState);
 
   if (!trainsState.activeTrainId) return null;

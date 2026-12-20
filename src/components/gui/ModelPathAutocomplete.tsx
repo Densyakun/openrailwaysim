@@ -1,11 +1,14 @@
 // 3Dモデルのパス入力欄。予測変換と、すでに設定されているモデルパスの一覧選択に対応する (#28)
 import { Autocomplete, SxProps, TextField } from '@mui/material';
-import { useSnapshot } from 'valtio';
+
 import { store } from '@/lib/game';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 // ストア内に存在する3Dモデルのパスをすべて収集する
 function useModelPathOptions(): string[] {
-  const { tracks, trainFormats, worldModels } = useSnapshot(store.data);
+  const tracks = useStoreData("tracks");
+  const trainFormats = useStoreData("trainFormats");
+  const worldModels = useStoreData("worldModels");
   const paths = new Set<string>();
 
   Object.values(tracks ?? {}).forEach(track => {

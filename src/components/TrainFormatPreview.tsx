@@ -8,6 +8,7 @@ import { formState } from './gui/TrainFormatEditPanel'
 import { trainsTabPanelState } from '@/lib/client/trains'
 import { useThree } from '@react-three/fiber'
 import { store } from '@/lib/game'
+import { useStoreData } from "@/lib/client/useStoreData";
 
 export default function TrainFormatPreview({ format }: { format: TrainFormat }) {
   const { invalidate } = useThree();
@@ -104,7 +105,7 @@ export default function TrainFormatPreview({ format }: { format: TrainFormat }) 
   }, [format, isSyncPreview]);
 
   // 3. レンダリング用列車は store.data.trains.__preview_train__ からSnapshotで取得
-  const trainsSnapshot = useSnapshot(store.data.trains);
+  const trainsSnapshot = useStoreData("trains");
   const train = (trainsSnapshot["__preview_train__"] || {
     trainFormatId: "__preview_format__",
     bogies: [],

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import TuneIcon from '@mui/icons-material/Tune';
 import { Button, Checkbox, FormControlLabel, FormGroup, Stack, TextField, Typography } from '@mui/material';
 import { Control, Controller, FieldErrors, UseFormReturn } from 'react-hook-form';
-import { useSnapshot } from 'valtio';
+
 import DataMenu from './DataMenu';
 import { UIOneHandleMasterControllerConfig } from '@/lib/trains';
 import { MasterControllerSlider } from '../hud/MasterController';
@@ -10,6 +10,7 @@ import { createUIKeiseiAESeriesMasterControllerConfig, createUISotetsu20000Serie
 import { socket } from '../Client';
 import { MessageCode, send } from '@/lib/ws';
 import { store } from '@/lib/game';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 type UIOneHandleMasterControllerConfigFormValues = {
   id: string;
@@ -207,7 +208,7 @@ function Controllers({
 }
 
 export default function UIOneHandleMasterControllerConfigTable() {
-  const { oneHandleMasterControllerUIConfigs } = useSnapshot(store.data);
+  const oneHandleMasterControllerUIConfigs = useStoreData("oneHandleMasterControllerUIConfigs");
 
   return <DataMenu
     defaultValues={{

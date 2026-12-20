@@ -106,6 +106,12 @@ ORS_SAVES_DIR=../openrailwaysim-saves
 
 `ORS_SAVES_DIR` を省略した場合は `./saves` を使用します。`npm run generate:saves` も同じディレクトリに初期データを生成します。
 
+WebSocket サーバー起動時に読み込むセーブデータは、`ORS_SAVE_NAME` で指定できます（拡張子なしのセーブ名）。省略した場合は `.current-save` に記録されたセーブデータ、なければ `default` を読み込みます。
+
+```sh
+ORS_SAVE_NAME=yamanote npm run ws
+```
+
 #### OSMから軌道の線形を生成する
 
 `npm run generate:saves` は Overpass API から路線のリレーションを取得し、LineString の曲率から直線区間と曲線区間を判定して、直線・緩和曲線・円曲線を接続した軌道を生成します。円曲線半径は LineString への円フィットから近似し、緩和曲線長は在来線のカント・乗り心地・カント不足の変化から算出しています。
@@ -165,7 +171,8 @@ WebSocket サーバーを起動せずに、ブラウザ内のローカルサー�
 - `npm run dev:local` で起動する
 - 通常の `npm run dev` で起動し、ログイン画面で「ローカルモードで開始」を押す
 - URL に `?local` を付けた場合もローカルモードで起動する
-- セーブデータはブラウザの localStorage に保存されます
+- セーブデータは保存されません（URL から読み込むことはできます）
+- キャッシュがない場合、地形CSGはクライアント側で計算されます
 
 ### 地形生成について
 

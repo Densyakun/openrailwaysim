@@ -19,6 +19,7 @@ import { Platform, BoundaryVertex, WorldModel, WorldModelMaterialType, exportPla
 import { v4 as uuidv4 } from 'uuid';
 import * as THREE from 'three';
 import ModelPathAutocomplete from './ModelPathAutocomplete';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 type PlatformForm = {
   startLength: string;
@@ -60,7 +61,7 @@ function PlatformEditor({ platform, onSave, onCancel }: {
       offset: String(v.offset),
     })),
   });
-  const { tracks } = useSnapshot(store.data);
+  const tracks = useStoreData("tracks");
 
   const handleAddBoundaryVertex = () => {
     const newVertex: BoundaryVertex = {
@@ -621,7 +622,8 @@ function WorldModelEditor({ model, onSave, onCancel }: {
 }
 
 export default function PlatformsTabPanel() {
-  const { platforms, worldModels } = useSnapshot(store.data);
+  const platforms = useStoreData("platforms");
+  const worldModels = useStoreData("worldModels");
   const { selectedPlatformId, isEditingPlatform, selectedWorldModelId, isEditingWorldModel } = useSnapshot(platformsState);
   const [activeTab, setActiveTab] = useState<'platforms' | 'worldModels'>('platforms');
   const fileInputRef = useRef<HTMLInputElement>(null);

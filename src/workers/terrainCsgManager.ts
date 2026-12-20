@@ -10,10 +10,14 @@ import {
 } from '@/lib/terrainCsg';
 import {
   getCachedTerrainCsg,
+  importTerrainCsgCacheEntry,
   pruneCachedTerrainCsg,
   setCachedTerrainCsg,
 } from '@/lib/terrainCsgCache';
+import type { TerrainCsgCacheEntry } from '@/lib/terrainCsgCache';
 import { createTerrainCsgKey } from '@/lib/terrainCsgKey';
+import { clientState } from '@/lib/client/client';
+import { measurePerformance } from '@/lib/client/performance';
 
 export const terrainCsgRevisionState = proxy<{ revision: number }>({
   revision: 0,
@@ -93,6 +97,68 @@ const currentBrushes = new Map<string, SerializedCsgBrush>();
 const publishedBrushSignatures = new Map<string, string>();
 
 const inflight = new Map<string, Promise<SerializedTerrainCsgResult | null>>();
+
+export type TerrainCsgServerRequest = {
+  requestId: number;
+  tileX: number;
+  tileY: number;
+  step: number;
+};
+
+export type TerrainCsgServerResult = {
+  requestId: number;
+  key?: string;
+  entry?: TerrainCsgCacheEntry;
+  skipped?: boolean;
+  error?: string;
+};
+
+type PendingServerRequest = {
+  key: string;
+  request: TerrainCsgServerRequest;
+  sent: boolean;
+  resolve: (result: SerializedTerrainCsgResult | null) => void;
+};
+
+let terrainCsgServerSender: ((request: TerrainCsgServerRequest) => void) | undefined;
+const pendingServerRequests = new Map<number, PendingServerRequest>();
+let nextServerRequestId = 1;
+
+/**
+ * オンラインモードで CSG 計算をサーバーへ依頼するための送信関数を登録する。
+ */
+export function setTerrainCsgServerSender(sender: ((request: TerrainCsgServerRequest) => void) | undefined) {
+  terrainCsgServerSender = sender;
+  if (!sender) return;
+
+  for (const pending of pendingServerRequests.values()) {
+    if (pending.sent) continue;
+    pending.sent = true;
+    sender(pending.request);
+  }
+}
+
+export function handleTerrainCsgServerResult(value: TerrainCsgServerResult) {
+  if (!value || typeof value.requestId !== 'number') return;
+
+  const pending = pendingServerRequests.get(value.requestId);
+  if (!pending) return;
+  pendingServerRequests.delete(value.requestId);
+
+  if (value.error) terrainCsgProgressState.error = value.error;
+
+  if (!value.entry || value.key !== pending.key) {
+    if (value.entry && value.key !== pending.key)
+      console.warn('Terrain CSG cache key mismatch from server:', value.key, pending.key);
+    pending.resolve(null);
+    return;
+  }
+
+  measurePerformance("Terrain CSG decode", () => {
+    importTerrainCsgCacheEntry(value.entry);
+    pending.resolve(getCachedTerrainCsg(pending.key) ?? null);
+  });
+}
 
 function serializeGeometry(geometry: import('three').BufferGeometry): SerializedGeometry {
   const position = geometry.getAttribute('position');
@@ -294,7 +360,7 @@ export function publishTerrainCsgBrushes(brushes: ConstructionTerrainBrush[]) {
     pruneCacheForZone(zoneId);
   }
 
-  if (currentBrushes.size > 0) ensureWorkers();
+  if (clientState.localMode && currentBrushes.size > 0) ensureWorkers();
 
   const changedPayload = changed
     .map(brush => ({
@@ -318,7 +384,7 @@ export function publishTerrainCsgBrushes(brushes: ConstructionTerrainBrush[]) {
 }
 
 export function requestTerrainCsg(params: TerrainCsgRequest): Promise<SerializedTerrainCsgResult | null> {
-  const key = createTerrainCsgKey({
+  const key = measurePerformance("Terrain CSG key", () => createTerrainCsgKey({
     tileX: params.tileX,
     tileY: params.tileY,
     heightmap: params.heightmap,
@@ -327,13 +393,37 @@ export function requestTerrainCsg(params: TerrainCsgRequest): Promise<Serialized
     southeastHeightmap: params.southeastHeightmap,
     step: params.step,
     brushes: params.brushes,
-  });
+  }));
 
-  const cached = getCachedTerrainCsg(key);
+  const cached = measurePerformance("Terrain CSG cache", () => getCachedTerrainCsg(key));
   if (cached) return Promise.resolve(cached);
 
   const existing = inflight.get(key);
   if (existing) return existing;
+
+  if (!clientState.localMode) {
+    const promise = new Promise<SerializedTerrainCsgResult | null>(resolve => {
+      const requestId = nextServerRequestId++;
+      const request = {
+        requestId,
+        tileX: params.tileX,
+        tileY: params.tileY,
+        step: params.step,
+      };
+      const sender = terrainCsgServerSender;
+      pendingServerRequests.set(requestId, {
+        key,
+        request,
+        sent: !!sender,
+        resolve,
+      });
+      sender?.(request);
+    });
+
+    inflight.set(key, promise);
+    void promise.finally(() => inflight.delete(key));
+    return promise;
+  }
 
   const brushIds = params.brushes.map(brush => brush.id);
 

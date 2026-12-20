@@ -8,6 +8,7 @@ import { TerrainHeightSampler, getCrossSectionFrames } from '@/lib/construction'
 import { getTerrainHeightAt, HeightmapType } from '@/lib/terrain';
 import { Track, TransitionCurve } from '@/lib/tracks';
 import { Position } from 'geojson';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 function CrossSectionFrame({ points }: { points: THREE.Vector3[] }) {
   // 断面を三角形分割（凸多角形のファン分割）して面として描画する
@@ -61,10 +62,10 @@ function CrossSectionFrame({ points }: { points: THREE.Vector3[] }) {
 }
 
 function CrossSectionPreviewForZone({ zoneId }: { zoneId: string }) {
-  const constructionZones = useSnapshot(store.data.constructionZones);
-  const tracks = useSnapshot(store.data.tracks);
-  const originCoordinate = useSnapshot(store.data.originCoordinate);
-  const terrains = useSnapshot(store.data.terrains);
+  const constructionZones = useStoreData("constructionZones");
+  const tracks = useStoreData("tracks");
+  const originCoordinate = useStoreData("originCoordinate");
+  const terrains = useStoreData("terrains");
 
   const zone = constructionZones[zoneId];
   const track = zone?.trackId ? tracks[zone.trackId] : undefined;

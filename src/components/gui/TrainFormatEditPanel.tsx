@@ -16,6 +16,7 @@ import { TrainFormat, Train, placeTrain, getAxlePosition, getAxleRotation, bogie
 import { cameraControlsState } from "../cameras-and-controls/CameraControls";
 import { createStandardTrainFormat, StandardCarFormat, getJNR103SeriesStandardData, convertTrainFormatToStandard, twoAxlesTestCar, twoAxlesTestCarWithBogies, twoBogiesTestCar, twoTestCarsWithJacobsBogies, malletLocomotiveTest, shikiSeries700Test } from "@/lib/trainExamples";
 import ModelPathAutocomplete from "./ModelPathAutocomplete";
+import { useStoreData } from "@/lib/client/useStoreData";
 
 function formatFloat(value: number): string {
   if (value === undefined || value === null || Number.isNaN(value)) return "";
@@ -465,7 +466,7 @@ function StandardCarFormatEditor({ index }: { index: number }) {
 
 function StandardModeEditor() {
   const { standardCarFormats, standardCarFormatIndexes, standardMasterControllerUIOptionId, standardBulkCouplerOffset } = useSnapshot(formState);
-  const { oneHandleMasterControllerUIConfigs } = useSnapshot(store.data);
+  const oneHandleMasterControllerUIConfigs = useStoreData("oneHandleMasterControllerUIConfigs");
   const { isShowOneHandleMasterControllerConfig } = useSnapshot(trainsTabPanelState);
 
   return <Stack spacing={2}>
@@ -637,7 +638,8 @@ function TrainFormatEditor({ trainIsDeadEnd }: { trainIsDeadEnd: boolean }) {
   } = useSnapshot(trainsTabPanelState);
 
   const { newTrainFormatId: newTrainFormatIdValue, editingTrainFormatMode } = useSnapshot(formState, { sync: true });
-  const { trainFormats, oneHandleMasterControllerUIConfigs } = useSnapshot(store.data);
+  const trainFormats = useStoreData("trainFormats");
+  const oneHandleMasterControllerUIConfigs = useStoreData("oneHandleMasterControllerUIConfigs");
   const [openConfirmStandard, setOpenConfirmStandard] = useState(false);
 
   useEffect(() => {
@@ -1173,7 +1175,7 @@ function AxlesEditor() {
 }
 
 function OtherBodiesEditor() {
-  const { oneHandleMasterControllerUIConfigs } = useSnapshot(store.data);
+  const oneHandleMasterControllerUIConfigs = useStoreData("oneHandleMasterControllerUIConfigs");
   const { carBodyOffset, carBodyWeight, hasCab, directionIsReversed, oneHandleMasterControllerUIConfigId, otherBodyModelPath } = useSnapshot(formState, { sync: true });
   const { selectedCarBodyIndex, editingTrainFormat, isShowOneHandleMasterControllerConfig } = useSnapshot(trainsTabPanelState);
 

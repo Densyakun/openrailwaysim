@@ -22,7 +22,8 @@ const savedCache = new Map<string, string>();
 let totalBytes = 0;
 
 const MAX_MEMORY_BYTES = 128 * 1024 * 1024;
-const MAX_EXPORT_CHARACTERS = 4 * 1024 * 1024;
+// 既定では事前計算したキャッシュをすべて出力する（途中で切り捨てるとクライアントで再計算が発生するため）
+const MAX_EXPORT_CHARACTERS = Number.POSITIVE_INFINITY;
 
 function entryBytes(entry: SerializedTerrainCsgResult) {
   return entry.position.byteLength + entry.uv.byteLength + entry.normal.byteLength;
@@ -229,6 +230,27 @@ export function trimTerrainCsgCacheSaveData(
   }
 
   return { version: 1, entries };
+}
+
+export function importTerrainCsgCacheEntry(entry: TerrainCsgCacheEntry | undefined) {
+  if (!entry || typeof entry.key !== 'string') return;
+
+  if (typeof entry.data === 'string') {
+    const previous = cache.get(entry.key);
+    if (previous) {
+      cache.delete(entry.key);
+      totalBytes -= entryBytes(previous);
+    }
+    savedCache.set(entry.key, entry.data);
+    return;
+  }
+
+  try {
+    const result = decodeLegacyResult(entry);
+    if (result) setCachedTerrainCsg(entry.key, result);
+  } catch {
+    // 不正なキャッシュは無視する
+  }
 }
 
 export function importTerrainCsgCache(data: TerrainCsgCacheSaveData | undefined) {

@@ -10,7 +10,7 @@ import { terrainsState } from '@/lib/client/terrains';
 import { MessageCode, send } from '@/lib/ws';
 
 export default function TerrainsTabPanel() {
-  const { isVisible, selectedTileX, selectedTileY } = useSnapshot(terrainsState);
+  const { isVisible, selectedTileX, selectedTileY, showLodDebug } = useSnapshot(terrainsState);
 
   return <Paper sx={{
     p: 1,
@@ -25,6 +25,7 @@ export default function TerrainsTabPanel() {
     <Stack direction={'column'} spacing={1}>
       <FormGroup>
         <FormControlLabel control={<Switch checked={isVisible} onChange={e => terrainsState.isVisible = e.target.checked} />} label="Visible" />
+        <FormControlLabel control={<Switch checked={showLodDebug} onChange={e => terrainsState.showLodDebug = e.target.checked} />} label="LOD Debug" />
       </FormGroup>
       <SceneVisibilityControls showTrackModels showTerrains={false} title="他の項目の表示" />
       {selectedTileX !== -1 && <>

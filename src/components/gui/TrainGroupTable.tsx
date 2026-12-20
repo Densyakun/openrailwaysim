@@ -1,7 +1,7 @@
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import ListIcon from '@mui/icons-material/List';
 import TrainIcon from '@mui/icons-material/Train';
-import { useSnapshot } from 'valtio';
+
 import DataMenu from './DataMenu';
 import { Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, IconButton, Paper, Stack, Tooltip, Typography } from '@mui/material';
 import { useState } from 'react';
@@ -9,9 +9,10 @@ import { socket } from '../Client';
 import { trainsTabPanelState } from '@/lib/client/trains';
 import { MessageCode, send } from '@/lib/ws';
 import { store } from '@/lib/game';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 export default function TrainGroupTable() {
-  const { trainGroups } = useSnapshot(store.data);
+  const trainGroups = useStoreData("trainGroups");
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   return <Paper square sx={{

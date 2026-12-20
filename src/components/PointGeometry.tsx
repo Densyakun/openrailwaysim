@@ -2,10 +2,11 @@ import { store } from "@/lib/game";
 import { getRelativePosition } from "@/lib/gis";
 import { Billboard, ScreenSizer, Text } from "@react-three/drei";
 import { Feature, GeoJsonProperties, Geometry, Point } from "geojson";
-import { useSnapshot } from "valtio";
+
+import { useStoreData } from "@/lib/client/useStoreData";
 
 export default function PointGeometry({ feature }: { feature: Feature<Geometry, GeoJsonProperties> }) {
-  const { originCoordinate } = useSnapshot(store.data);
+  const originCoordinate = useStoreData("originCoordinate");
 
   return <ScreenSizer
     position={getRelativePosition((feature.geometry as Point).coordinates, originCoordinate as number[])}

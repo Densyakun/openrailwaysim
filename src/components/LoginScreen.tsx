@@ -138,7 +138,7 @@ export default function LoginScreen() {
             ローカルモードで開始
           </Button>
           <Typography variant="caption" color="text.secondary">
-            ローカルモードでは WebSocket サーバーを使わず、セーブデータはブラウザ内に保存されます。
+            ローカルモードでは WebSocket サーバーを使わず、セーブデータは保存されません。
           </Typography>
         </Stack>
       </Paper>

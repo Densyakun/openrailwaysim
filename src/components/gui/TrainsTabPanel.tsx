@@ -32,10 +32,12 @@ import TrainAddPanel from './TrainAddPanel';
 import { store } from '@/lib/game';
 import { Train, TrainFormat } from '@/lib/trains';
 import { setCameraTargetPosition } from '@/lib/client/camera';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 function TrainsMenu() {
   const { selectedTrainId, selectedBodyIndex, isCameraFollowing, activeTrainId, activeBodyIndex } = useSnapshot(trainsState);
-  const { trains, trainFormats } = useSnapshot(store.data);
+  const trains = useStoreData("trains");
+  const trainFormats = useStoreData("trainFormats");
 
   const selectedTrain = selectedTrainId ? (trains[selectedTrainId] as Train | undefined) : undefined;
   const selectedFormat = selectedTrain ? (trainFormats[selectedTrain.trainFormatId] as TrainFormat | undefined) : undefined;

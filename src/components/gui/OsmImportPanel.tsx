@@ -5,7 +5,7 @@ import {
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import CloudDownloadIcon from '@mui/icons-material/CloudDownload';
 import AddIcon from '@mui/icons-material/Add';
-import { useSnapshot } from 'valtio';
+
 import { FeatureCollection } from 'geojson';
 import centroid from '@turf/centroid';
 import { socket } from '../Client';
@@ -21,6 +21,7 @@ import { setFeatureCollectionPreview } from '@/lib/client/featureCollections';
 import FeatureCollectionFilterControls from './FeatureCollectionFilterControls';
 import { getRelativePosition } from '@/lib/gis';
 import { setCameraTargetPosition } from '@/lib/client/camera';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 function parseCoordinate(value: string) {
   const parsed = Number.parseFloat(value);
@@ -75,7 +76,8 @@ function mergeFeatures(existing: FeatureCollection, added: FeatureCollection): F
 }
 
 export default function OsmImportPanel() {
-  const { featureCollections, originCoordinate } = useSnapshot(store.data);
+  const featureCollections = useStoreData("featureCollections");
+  const originCoordinate = useStoreData("originCoordinate");
 
   const [presetId, setPresetId] = useState(osmQueryPresets[0].id);
   const [filter, setFilter] = useState(osmQueryPresets[0].filter);

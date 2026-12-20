@@ -31,6 +31,7 @@ import OsmImportPanel from './OsmImportPanel';
 import BuildingSettingsPanel from './BuildingSettingsPanel';
 import FeatureCollectionFilterControls from './FeatureCollectionFilterControls';
 import SceneVisibilityControls from './SceneVisibilityControls';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 export type CurveSegmentRange = {
   startIndex: number;
@@ -319,7 +320,7 @@ export function resetEditing() {
 }
 
 function OriginCoordinateReadOnlyTextField() {
-  const { originCoordinate } = useSnapshot(store.data);
+  const originCoordinate = useStoreData("originCoordinate");
 
   return <TextField
     variant="standard"

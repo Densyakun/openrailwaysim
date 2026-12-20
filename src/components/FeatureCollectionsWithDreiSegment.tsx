@@ -4,12 +4,13 @@ import { Segment, SegmentObject } from '@react-three/drei';
 import { LineString, Position } from 'geojson';
 import { FeatureAt, equalFeatureAt, getRelativePosition, gisState } from '@/lib/gis';
 import { featureCollectionsTabPanelState } from './gui/FeatureCollectionsTabPanel';
-import { useSnapshot } from 'valtio';
+
 import { useFrame } from '@react-three/fiber';
 import { store } from '@/lib/game';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 export default function FeatureCollectionsWithDreiSegment() {
-  const { featureCollections } = useSnapshot(store.data);
+  const featureCollections = useStoreData("featureCollections");
 
   return (
     <>
@@ -21,7 +22,7 @@ export default function FeatureCollectionsWithDreiSegment() {
 }
 
 function FeatureCollection({ id }: { id: string }) {
-  const { featureCollections } = useSnapshot(store.data);
+  const featureCollections = useStoreData("featureCollections");
 
   return (
     <>

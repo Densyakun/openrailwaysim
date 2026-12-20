@@ -8,8 +8,11 @@ import { buildingGenerationSettings } from '@/lib/client/buildings'
 import { BuildingSourceEntry, buildBuildingGeometryData } from '@/lib/buildings'
 import { useSceneVisibility } from '@/lib/client/sceneVisibility'
 import { getBuildingMaterials } from './buildingTextures'
+import { measurePerformance } from '@/lib/client/performance'
+import { useStoreData } from "@/lib/client/useStoreData";
 
 const BUILDING_VISIBLE_DISTANCE = 1500;
+const BUILDING_CELL_SIZE = 500;
 
 function getFeatureRepresentativeCoordinate(feature: Feature): Position | undefined {
   const geometry = feature.geometry;
@@ -41,6 +44,41 @@ function getFeatureLocalPosition(feature: Feature, originCoordinate: Position) {
   };
 }
 
+type IndexedBuildingFeature = {
+  feature: Feature;
+  x: number;
+  z: number;
+};
+
+type IndexedBuildingEntry = {
+  id: string;
+  value: BuildingSourceEntry["value"];
+  cells: Map<string, IndexedBuildingFeature[]>;
+};
+
+function getBuildingCellKey(x: number, z: number) {
+  return `${Math.floor(x / BUILDING_CELL_SIZE)}:${Math.floor(z / BUILDING_CELL_SIZE)}`;
+}
+
+function createBuildingIndex(entries: BuildingSourceEntry[], originCoordinate: Position): IndexedBuildingEntry[] {
+  return entries.map(entry => {
+    const cells = new Map<string, IndexedBuildingFeature[]>();
+    entry.value.features.forEach(feature => {
+      const position = getFeatureLocalPosition(feature, originCoordinate);
+      if (!position) return;
+
+      const key = getBuildingCellKey(position.x, position.z);
+      let cell = cells.get(key);
+      if (!cell) {
+        cell = [];
+        cells.set(key, cell);
+      }
+      cell.push({ feature, x: position.x, z: position.z });
+    });
+    return { id: entry.id, value: entry.value, cells };
+  });
+}
+
 function createGeometry(
   positions: Float32Array,
   normals: Float32Array,
@@ -63,14 +101,15 @@ function createGeometry(
 /**
  * 蟒ｺ迚ｩ Polygon 縺九ｉ逕滓・縺励◆螢√・螻区ｹ繝ｻ蝓ｺ遉弱Γ繝・す繝･縲・ * 蟒ｺ迚ｩ縺斐→縺ｫ繧ｪ繝悶ず繧ｧ繧ｯ繝医ｒ菴懊ｉ縺壹∫ｨｮ鬘槭＃縺ｨ縺ｫ 1 縺､縺ｮ繝｡繝・す繝･縺ｸ邨仙粋縺励※縺・ｋ縲・ */
 export function BuildingMeshes({ entries }: { entries: BuildingSourceEntry[] }) {
-  const { originCoordinate, terrains } = useSnapshot(store.data);
+  const originCoordinate = useStoreData("originCoordinate");
+  const terrains = useStoreData("terrains");
   const invalidate = useThree(state => state.invalidate);
   const {
     followTerrain, foundationDepth, floorHeight, seed, variation,
   } = useSnapshot(buildingGenerationSettings);
 
   const data = useMemo(
-    () => entries.length
+    () => measurePerformance("Buildings geometry data", () => entries.length
       ? buildBuildingGeometryData(entries, originCoordinate as Position, {
         followTerrain,
         foundationDepth,
@@ -79,11 +118,11 @@ export function BuildingMeshes({ entries }: { entries: BuildingSourceEntry[] }) 
         variation,
         terrains: terrains as never,
       })
-      : undefined,
+      : undefined),
     [entries, originCoordinate, terrains, followTerrain, foundationDepth, floorHeight, seed, variation],
   );
 
-  const geometries = useMemo(() => data ? {
+  const geometries = useMemo(() => measurePerformance("Buildings buffers", () => data ? {
     wall: createGeometry(data.wallPositions, data.wallNormals, data.wallUvs, data.wallColors),
     roof: createGeometry(data.roofPositions, data.roofNormals, data.roofUvs, data.roofColors),
     foundation: createGeometry(
@@ -92,7 +131,7 @@ export function BuildingMeshes({ entries }: { entries: BuildingSourceEntry[] }) 
       data.foundationUvs,
       data.foundationColors,
     ),
-  } : undefined, [data]);
+  } : undefined), [data]);
 
   const materials = useMemo(
     () => data?.buildingCount ? getBuildingMaterials() : undefined,
@@ -122,8 +161,8 @@ export function BuildingMeshes({ entries }: { entries: BuildingSourceEntry[] }) 
  * 陦ｨ遉ｺ荳ｭ縺ｮ Feature collection 縺ｫ蜷ｫ縺ｾ繧後ｋ蟒ｺ迚ｩ繧・3D 陦ｨ遉ｺ縺吶ｋ縲・ */
 export default function Buildings() {
   const { showBuildings } = useSceneVisibility();
-  const featureCollections = useSnapshot(store.data.featureCollections);
-  const { originCoordinate } = useSnapshot(store.data);
+  const featureCollections = useStoreData("featureCollections");
+  const originCoordinate = useStoreData("originCoordinate");
   const camera = useThree(state => state.camera);
   const invalidate = useThree(state => state.invalidate);
   const [cameraPosition, setCameraPosition] = useState(() => camera.position.clone());
@@ -138,7 +177,7 @@ export default function Buildings() {
     if (clock.elapsedTime - lastCameraCheck.current < 0.5) return;
     lastCameraCheck.current = clock.elapsedTime;
 
-    if (camera.position.distanceToSquared(cameraPosition) < 200 ** 2) return;
+    if (camera.position.distanceToSquared(cameraPosition) < 400 ** 2) return;
 
     setCameraPosition(camera.position.clone());
     invalidate();
@@ -152,25 +191,41 @@ export default function Buildings() {
     [featureCollections],
   );
 
-  const entries = useMemo<BuildingSourceEntry[]>(() => {
+  const buildingIndex = useMemo(
+    () => createBuildingIndex(allEntries, originCoordinate as Position),
+    [allEntries, originCoordinate],
+  );
+
+  const entries = useMemo<BuildingSourceEntry[]>(() => measurePerformance("Buildings filter", () => {
     if (!showBuildings) return [];
 
-    return allEntries.map(entry => ({
-      id: entry.id,
-      value: {
-        ...entry.value,
-        features: entry.value.features.filter(feature => {
-          const position = getFeatureLocalPosition(feature, originCoordinate as Position);
-          if (!position) return false;
+    const minCellX = Math.floor((cameraPosition.x - BUILDING_VISIBLE_DISTANCE) / BUILDING_CELL_SIZE);
+    const maxCellX = Math.floor((cameraPosition.x + BUILDING_VISIBLE_DISTANCE) / BUILDING_CELL_SIZE);
+    const minCellZ = Math.floor((cameraPosition.z - BUILDING_VISIBLE_DISTANCE) / BUILDING_CELL_SIZE);
+    const maxCellZ = Math.floor((cameraPosition.z + BUILDING_VISIBLE_DISTANCE) / BUILDING_CELL_SIZE);
+    const distanceSquared = BUILDING_VISIBLE_DISTANCE ** 2;
 
-          return Math.hypot(
-            position.x - cameraPosition.x,
-            position.z - cameraPosition.z,
-          ) <= BUILDING_VISIBLE_DISTANCE;
-        }),
-      },
-    })).filter(entry => entry.value.features.length > 0);
-  }, [allEntries, cameraPosition, originCoordinate, showBuildings]);
+    return buildingIndex.map(entry => {
+      const features: Feature[] = [];
+      for (let cellX = minCellX; cellX <= maxCellX; cellX++) {
+        for (let cellZ = minCellZ; cellZ <= maxCellZ; cellZ++) {
+          const cell = entry.cells.get(`${cellX}:${cellZ}`);
+          if (!cell) continue;
+
+          for (const item of cell) {
+            const dx = item.x - cameraPosition.x;
+            const dz = item.z - cameraPosition.z;
+            if (dx * dx + dz * dz <= distanceSquared)
+              features.push(item.feature);
+          }
+        }
+      }
+
+      return features.length > 0
+        ? { id: entry.id, value: { ...entry.value, features } }
+        : undefined;
+    }).filter((entry): entry is BuildingSourceEntry => entry !== undefined);
+  }), [buildingIndex, cameraPosition, showBuildings]);
 
   useEffect(() => {
     invalidate();

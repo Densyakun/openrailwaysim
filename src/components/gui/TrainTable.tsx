@@ -18,9 +18,11 @@ import { useSnapshot } from 'valtio';
 import { setCameraTargetPosition } from '@/lib/client/camera';
 import { MessageCode, send } from '@/lib/ws';
 import { store } from '@/lib/game';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 export default function TrainTable({ trainGroupId }: { trainGroupId: string }) {
-  const { trainGroups, trains } = useSnapshot(store.data);
+  const trainGroups = useStoreData("trainGroups");
+  const trains = useStoreData("trains");
   const { selectedTrainId } = useSnapshot(trainsState);
 
   let trains_: { [key: string]: Train } = {};

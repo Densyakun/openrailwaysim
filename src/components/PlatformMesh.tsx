@@ -8,9 +8,10 @@ import { Platform, createPlatformMesh, getPlatformBoundaryPoints } from '@/lib/p
 import { platformsState } from '@/lib/client/platforms';
 import { guiState } from '@/lib/client/gui';
 import { useSceneVisibility } from '@/lib/client/sceneVisibility';
+import { useStoreData } from "@/lib/client/useStoreData";
 
 function PlatformMesh({ platformId }: { platformId: string }) {
-  const { platforms } = useSnapshot(store.data);
+  const platforms = useStoreData("platforms");
   const { selectedPlatformId } = useSnapshot(platformsState);
   const platform = platforms[platformId];
 
@@ -46,7 +47,7 @@ function PlatformMesh({ platformId }: { platformId: string }) {
 }
 
 function PlatformBoundaryLine({ platformId }: { platformId: string }) {
-  const { platforms } = useSnapshot(store.data);
+  const platforms = useStoreData("platforms");
   const platform = platforms[platformId];
 
   const line = useMemo(() => {
@@ -65,7 +66,7 @@ function PlatformBoundaryLine({ platformId }: { platformId: string }) {
 }
 
 function PlatformLabel({ platformId }: { platformId: string }) {
-  const { platforms } = useSnapshot(store.data);
+  const platforms = useStoreData("platforms");
   const { selectedPlatformId } = useSnapshot(platformsState);
   const platform = platforms[platformId];
 
@@ -109,7 +110,7 @@ function PlatformLabel({ platformId }: { platformId: string }) {
 }
 
 export default function Platforms() {
-  const { platforms } = useSnapshot(store.data);
+  const platforms = useStoreData("platforms");
   const { selectedTab } = useSnapshot(guiState);
   const { showPlatforms } = useSceneVisibility();
   const showEditingLines = selectedTab === "platforms";

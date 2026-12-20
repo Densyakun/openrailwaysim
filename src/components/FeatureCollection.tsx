@@ -1,15 +1,16 @@
 import { Feature, LineString } from 'geojson'
 import CoordinatesLine from './CoordinatesLine'
 import PointGeometry from './PointGeometry'
-import { useSnapshot } from 'valtio'
+
 import { store } from '@/lib/game'
+import { useStoreData } from "@/lib/client/useStoreData";
 
 export default function FeatureCollectionComponent({
   featureCollectionId,
 }: {
   featureCollectionId: string,
 }) {
-  const { featureCollections } = useSnapshot(store.data);
+  const featureCollections = useStoreData("featureCollections");
 
   return (
     <>

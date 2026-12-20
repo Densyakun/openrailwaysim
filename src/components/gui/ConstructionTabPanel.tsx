@@ -16,6 +16,29 @@ import { constructionState } from '@/lib/client/construction';
 import { CONSTRUCTION_PART_INFO, ConstructionZone, ConstructionCrossSection } from '@/lib/construction';
 import { Tunnel, TunnelCrossSectionShape } from '@/lib/tunnel';
 import { v4 as uuidv4 } from 'uuid';
+import { socket } from '../Client';
+import { MessageCode, send } from '@/lib/ws';
+import { useStoreData } from "@/lib/client/useStoreData";
+
+function syncConstructionZone(zone: ConstructionZone) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  send(socket, MessageCode.FROM_CLIENT_SET_PROP, [["constructionZones", zone.id], zone]);
+}
+
+function syncTunnel(tunnel: Tunnel) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  send(socket, MessageCode.FROM_CLIENT_SET_PROP, [["tunnels", tunnel.id], tunnel]);
+}
+
+function deleteConstructionZone(id: string) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  send(socket, MessageCode.FROM_CLIENT_DELETE_PROP, ["constructionZones", id]);
+}
+
+function deleteTunnel(id: string) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  send(socket, MessageCode.FROM_CLIENT_DELETE_PROP, ["tunnels", id]);
+}
 
 type ConstructionZoneForm = {
   startLength: string;
@@ -100,7 +123,9 @@ function ConstructionZoneEditor({ zone, onSave, onCancel }: {
   const updateZone = (patch: Partial<ConstructionZone>) => {
     const current = store.data.constructionZones[zone.id];
     if (!current) return;
-    store.data.constructionZones[zone.id] = { ...current, ...patch };
+    const next = { ...current, ...patch };
+    store.data.constructionZones[zone.id] = next;
+    syncConstructionZone(next);
   };
 
   const updateCrossSection = (patch: Partial<ConstructionCrossSection>) => {
@@ -485,7 +510,9 @@ function TunnelEditor({ tunnel, onSave, onCancel }: {
   const updateTunnel = (patch: Partial<Tunnel>) => {
     const current = store.data.tunnels[tunnel.id];
     if (!current) return;
-    store.data.tunnels[tunnel.id] = { ...current, ...patch };
+    const next = { ...current, ...patch };
+    store.data.tunnels[tunnel.id] = next;
+    syncTunnel(next);
   };
 
   // 3Dビューでのトラック選択など、ストア側から変更された値をフォームへ反映する。
@@ -672,7 +699,8 @@ function TunnelEditor({ tunnel, onSave, onCancel }: {
 }
 
 export default function ConstructionTabPanel() {
-  const { constructionZones, tunnels } = useSnapshot(store.data);
+  const constructionZones = useStoreData("constructionZones");
+  const tunnels = useStoreData("tunnels");
   const { selectedZoneId, selectedTunnelId, isEditingZone, isEditingTunnel } = useSnapshot(constructionState);
   const [activeTab, setActiveTab] = useState<'zones' | 'tunnels'>('zones');
 
@@ -691,6 +719,7 @@ export default function ConstructionTabPanel() {
       applyToTerrain: true,
     };
     store.data.constructionZones[id] = newZone;
+    syncConstructionZone(newZone);
     constructionState.originalZone = { ...newZone };
     constructionState.selectedZoneId = id;
     constructionState.isEditingZone = true;
@@ -710,6 +739,7 @@ export default function ConstructionTabPanel() {
       extendBottom: false,
     };
     store.data.tunnels[id] = newTunnel;
+    syncTunnel(newTunnel);
     constructionState.originalTunnel = { ...newTunnel };
     constructionState.selectedTunnelId = id;
     constructionState.isEditingTunnel = true;
@@ -717,12 +747,14 @@ export default function ConstructionTabPanel() {
 
   const handleSaveZone = (zone: ConstructionZone) => {
     store.data.constructionZones[zone.id] = zone;
+    syncConstructionZone(zone);
     constructionState.originalZone = undefined;
     constructionState.isEditingZone = false;
   };
 
   const handleSaveTunnel = (tunnel: Tunnel) => {
     store.data.tunnels[tunnel.id] = tunnel;
+    syncTunnel(tunnel);
     constructionState.originalTunnel = undefined;
     constructionState.isEditingTunnel = false;
   };
@@ -732,6 +764,7 @@ export default function ConstructionTabPanel() {
     const original = constructionState.originalZone;
     if (original) {
       store.data.constructionZones[original.id] = original;
+      syncConstructionZone(original);
     }
     constructionState.originalZone = undefined;
     constructionState.isEditingZone = false;
@@ -741,6 +774,7 @@ export default function ConstructionTabPanel() {
     const original = constructionState.originalTunnel;
     if (original) {
       store.data.tunnels[original.id] = original;
+      syncTunnel(original);
     }
     constructionState.originalTunnel = undefined;
     constructionState.isEditingTunnel = false;
@@ -748,6 +782,7 @@ export default function ConstructionTabPanel() {
 
   const handleDeleteZone = (id: string) => {
     delete store.data.constructionZones[id];
+    deleteConstructionZone(id);
     if (constructionState.originalZone?.id === id) constructionState.originalZone = undefined;
     if (constructionState.selectedZoneId === id) {
       constructionState.selectedZoneId = '';
@@ -757,6 +792,7 @@ export default function ConstructionTabPanel() {
 
   const handleDeleteTunnel = (id: string) => {
     delete store.data.tunnels[id];
+    deleteTunnel(id);
     if (constructionState.originalTunnel?.id === id) constructionState.originalTunnel = undefined;
     if (constructionState.selectedTunnelId === id) {
       constructionState.selectedTunnelId = '';

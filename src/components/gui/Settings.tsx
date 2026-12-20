@@ -61,9 +61,9 @@ export default function Settings() {
   };
 
   const handleSave = () => {
-    if (!saveName) return;
+    if (!saveName || localMode) return;
 
-    const terrainCsgCache = exportTerrainCsgCache(64 * 1024 * 1024);
+    const terrainCsgCache = exportTerrainCsgCache();
     send(socket, MessageCode.FROM_CLIENT_SAVE, terrainCsgCache.entries.length > 0
       ? { name: saveName, terrainCsgCache }
       : { name: saveName });
@@ -212,7 +212,7 @@ export default function Settings() {
 
       {isAdmin && <>
         <Typography variant="h5" component="h1">Save Data</Typography>
-        <Stack direction="row" spacing={1} alignItems="center">
+        {!localMode && <Stack direction="row" spacing={1} alignItems="center">
           <TextField
             label="Save name"
             size="small"
@@ -224,7 +224,7 @@ export default function Settings() {
           <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave} disabled={!isAdmin || !saveName}>
             Save
           </Button>
-        </Stack>
+        </Stack>}
         {currentSave && (
           <Typography variant="body2" color="text.secondary">
             Current save: {currentSave}
@@ -318,7 +318,7 @@ export default function Settings() {
             ))}
           </List>
         )}
-        <Accordion expanded={saveListExpanded} onChange={(_, v) => setSaveListExpanded(v)} disableGutters sx={{ mt: 1, bgcolor: 'rgba(255,255,255,0.04)' }}>
+        {!localMode && <Accordion expanded={saveListExpanded} onChange={(_, v) => setSaveListExpanded(v)} disableGutters sx={{ mt: 1, bgcolor: 'rgba(255,255,255,0.04)' }}>
           <AccordionSummary expandIcon={<ExpandMoreIcon sx={{ color: 'white' }} />} sx={{ color: 'white' }}>
             <Stack direction="row" spacing={1} alignItems="center" sx={{ flexGrow: 1 }}>
               <Typography variant="subtitle2">セーブデータ一覧 ({saves.length})</Typography>
@@ -370,7 +370,7 @@ export default function Settings() {
               </Button>
             </Stack>
           </AccordionDetails>
-        </Accordion>
+        </Accordion>}
       </>}
     </Stack>
     <Dialog open={deleteConfirm !== null} onClose={() => setDeleteConfirm(null)}>

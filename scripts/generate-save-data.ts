@@ -4,7 +4,6 @@ import "dotenv/config";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Feature, FeatureCollection, LineString, Point, Polygon, Position } from "geojson";
-import simplify from "@turf/simplify";
 import * as THREE from "three";
 import { deserialize, serialize, trackTypeId, trainFormatTypeId } from "../lib/game";
 import { getPosition } from "../lib/tracks";
@@ -913,14 +912,8 @@ function mergeOsmFeatures(osmResponses: OsmResponse[], kind: "railway" | "buildi
       const feature = osmElementToFeature(element, kind);
       if (feature?.id === undefined) return;
 
-      const simplified = feature.geometry.type === "Point"
-        ? feature
-        : simplify(feature, {
-          tolerance: kind === "building" ? 0.00002 : 0.00005,
-          highQuality: true,
-        });
-
-      features.set(String(feature.id), simplified as Feature);
+      // OSMデータはそのまま取り込み、簡略化による線形の劣化を避ける
+      features.set(String(feature.id), feature);
     });
   });
 
@@ -1089,8 +1082,52 @@ function createSkytreeFeatures(): Feature[] {
   ];
 }
 
+function createMainLineLocator(lines: Position[][]) {
+  const cellSize = 0.0005;
+  const buckets = new Map<string, Position[]>();
+
+  const bucketKey = (longitude: number, latitude: number) =>
+    `${Math.floor(longitude / cellSize)}:${Math.floor(latitude / cellSize)}`;
+
+  lines.forEach(coordinates => {
+    sampleCoordinates(coordinates, 10).forEach(coordinate => {
+      const key = bucketKey(coordinate[0], coordinate[1]);
+      const bucket = buckets.get(key);
+      if (bucket) bucket.push(coordinate);
+      else buckets.set(key, [coordinate]);
+    });
+  });
+
+  return (coordinate: Position, tolerance = 8) => {
+    const cellX = Math.floor(coordinate[0] / cellSize);
+    const cellY = Math.floor(coordinate[1] / cellSize);
+    for (let x = cellX - 1; x <= cellX + 1; x++) {
+      for (let y = cellY - 1; y <= cellY + 1; y++) {
+        const bucket = buckets.get(`${x}:${y}`);
+        if (!bucket) continue;
+        if (bucket.some(sample => coordinateDistanceMeters(sample, coordinate) <= tolerance))
+          return true;
+      }
+    }
+    return false;
+  };
+}
+
+function createFeatureOverlapTest(isNearMainLine: (coordinate: Position, tolerance?: number) => boolean) {
+  return (feature: Feature) => {
+    const coordinates = getFeatureCoordinates(feature);
+    if (coordinates.length < 2) return false;
+    let nearCount = 0;
+    for (const coordinate of coordinates) {
+      if (isNearMainLine(coordinate)) nearCount++;
+    }
+    return nearCount / coordinates.length >= 0.85;
+  };
+}
+
 async function createYamanoteSurroundings(
   yamanoteCoordinates: Position[],
+  mainLineCoordinates: Position[][],
   options: {
     terrainEnabled: boolean;
     terrainInterval: number;
@@ -1146,9 +1183,13 @@ out geom;`;
   const osakiArea = surroundingAreas.find(area => area.id === "osaki");
   const osakiSamples = osakiArea ? [osakiArea.center] : [];
 
+  const isNearMainLine = createMainLineLocator(mainLineCoordinates);
+  const overlapsMainLine = createFeatureOverlapTest(isNearMainLine);
   const railwayFeatures = mergeOsmFeatures(railwayResponses, "railway")
     .filter(feature => {
       if (!isFeatureNear(feature, yamanoteSamples, 300)) return false;
+      // 本線と重複する線路は名前ではなく位置で除外する
+      if (overlapsMainLine(feature)) return false;
 
       const properties = feature.properties ?? {};
       const service = String(properties.service ?? "");
@@ -1455,8 +1496,6 @@ function applyVerticalProfileToChain(
     boundaryGrades[index] += gradeCorrection;
 
   let runningHeight = smoothedHeights[0];
-  let constructionCount = 0;
-  const maxConstructionZones = options.maxConstructionZones ?? 40;
 
   trackIds.forEach((trackId, index) => {
     const rawTrack = tracks[trackId];
@@ -1468,43 +1507,28 @@ function applyVerticalProfileToChain(
       [rawTrack.length]: boundaryGrades[index + 1],
     };
 
-    const track = deserialize(trackTypeId, rawTrack) as Track;
-    const middle = getPosition(track, track.length / 2);
-    const terrainHeight = getTerrainHeightAt(
-      new THREE.Vector3(middle.x, 0, middle.z),
-      originCoordinate,
-      terrains as never,
-    );
-
-    if (
-      terrainHeight !== null
-      && Math.abs(middle.y - terrainHeight) > 1.5
-      && constructionCount < maxConstructionZones
-    ) {
-      const zoneId = `construction-${options.constructionPrefix ?? "profile"}-${index}`;
-      constructionZones[zoneId] = {
-        id: zoneId,
-        name: `造成 ${options.constructionPrefix ?? ""} ${index + 1}`,
-        trackId,
-        offsetLeft: 3.5,
-        offsetRight: 3.5,
-        startLength: 0,
-        endLength: rawTrack.length,
-        ground: {
-          height: 0,
-          isAbsolute: false,
-        },
-        slope: {
-          gradient: 1.5,
-          topWidth: 0,
-        },
-        crossSection: {
-          divisions: Math.max(2, Math.ceil(rawTrack.length / 50)),
-          height: 3,
-        },
-      };
-      constructionCount++;
-    }
+    const zoneId = `construction-${options.constructionPrefix ?? "profile"}-${index}-${trackId}`;
+    constructionZones[zoneId] = {
+      id: zoneId,
+      name: `造成 ${options.constructionPrefix ?? ""} ${index + 1}`,
+      trackId,
+      offsetLeft: 3.5,
+      offsetRight: 3.5,
+      startLength: 0,
+      endLength: rawTrack.length,
+      ground: {
+        height: 0,
+        isAbsolute: false,
+      },
+      slope: {
+        gradient: 1.5,
+        topWidth: 0,
+      },
+      crossSection: {
+        divisions: Math.max(2, Math.ceil(rawTrack.length / 50)),
+        height: 3,
+      },
+    };
 
     runningHeight += (boundaryGrades[index] + boundaryGrades[index + 1]) / 2 * rawTrack.length / 1000;
   });
@@ -1869,11 +1893,15 @@ async function main() {
 
     if (line.id === "yamanote") {
       try {
-        const surroundings = await createYamanoteSurroundings(assembledLines[0].coordinates, {
-          terrainEnabled: terrainSettings.enabled,
-          terrainInterval: terrainSettings.sampleIntervalMeters,
-          buildingsEnabled: buildingSettings.enabled,
-        });
+        const surroundings = await createYamanoteSurroundings(
+          assembledLines[0].coordinates,
+          assembledLines.map(assembledLine => assembledLine.coordinates),
+          {
+            terrainEnabled: terrainSettings.enabled,
+            terrainInterval: terrainSettings.sampleIntervalMeters,
+            buildingsEnabled: buildingSettings.enabled,
+          },
+        );
         Object.assign(saveData.featureCollections, surroundings.featureCollections);
         Object.assign(saveData.terrains, surroundings.terrains);
 
@@ -1884,24 +1912,8 @@ async function main() {
         ).reduce((total, tiles) => total + Object.keys(tiles).length, 0);
         console.log(`[yamanote] 周辺線路 ${railwayCount} 件、建物 ${buildingCount} 件、地形 ${terrainTileCount} タイル`);
       } catch (error) {
-        console.warn(`[yamanote] 周辺データを追加できませんでした: ${error}`);
+        console.warn(`[yamanote] 周辺チE�Eタを追加できませんでした: ${error}`);
       }
-
-      const profileTerrains = saveData.terrains as { [tileY: string]: { [tileX: string]: unknown } };
-      generatedAlignments.forEach(assembledLine => {
-        applyVerticalProfileToChain(
-          assembledLine.alignment.trackIds,
-          tracks,
-          originCoordinate,
-          profileTerrains,
-          saveData.constructionZones,
-          {
-            closed: true,
-            constructionPrefix: `yamanote-${assembledLine.idPrefix}`,
-            maxConstructionZones: 40,
-          },
-        );
-      });
     } else {
       if (terrainSettings.enabled) {
         try {
@@ -1928,9 +1940,40 @@ async function main() {
             };
           }
         } catch (error) {
-          console.warn(`[${line.id}] 沿線の建物を取得できませんでした: ${error}`);
+          console.warn(`[${line.id}] 沿線�E建物を取得できませんでした: ${error}`);
         }
       }
+    }
+
+    // すべての路線・すべての軌道に造成を設定する
+    const profileTerrains = saveData.terrains as { [tileY: string]: { [tileX: string]: unknown } };
+    const profiledTrackIds = new Set<string>();
+    generatedAlignments.forEach(assembledLine => {
+      applyVerticalProfileToChain(
+        assembledLine.alignment.trackIds,
+        tracks,
+        originCoordinate,
+        profileTerrains,
+        saveData.constructionZones,
+        {
+          closed: line.loop ?? assembledLine.closed,
+          constructionPrefix: `${line.id}-${assembledLine.idPrefix}`,
+        },
+      );
+      assembledLine.alignment.trackIds.forEach(trackId => profiledTrackIds.add(trackId));
+    });
+    for (const trackId of Object.keys(tracks)) {
+      if (profiledTrackIds.has(trackId)) continue;
+      applyVerticalProfileToChain(
+        [trackId],
+        tracks,
+        originCoordinate,
+        profileTerrains,
+        saveData.constructionZones,
+        {
+          constructionPrefix: `${line.id}-extra-${trackId}`,
+        },
+      );
     }
 
     writeJson(

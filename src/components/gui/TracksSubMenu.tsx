@@ -27,6 +27,7 @@ import { getTerrainHeightAt } from '@/lib/terrain';
 import { v4 as uuidv4 } from 'uuid';
 import ModelPathAutocomplete from './ModelPathAutocomplete';
 import SceneVisibilityControls from './SceneVisibilityControls';
+import CameraSwitch from '../cameras-and-controls/CameraSwitch';
 
 export const tracksSubMenuState = proxy<{
   isAddingCurve: boolean;
@@ -301,6 +302,7 @@ function MainMenu() {
   }, [selectedTrackIds.join(",")]);
 
   return <Stack direction={'column'} spacing={1}>
+    <CameraSwitch />
     <div>Selected: {selectedTrackIds.length}</div>
     <Button variant='contained' startIcon={<DeselectIcon />} disabled={!selectedTrackIds.length} onClick={() => {
       tracksState.selectedTrackIds.splice(0, tracksState.selectedTrackIds.length);

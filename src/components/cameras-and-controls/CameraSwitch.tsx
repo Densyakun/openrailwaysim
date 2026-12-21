@@ -17,12 +17,12 @@ export default function CameraSwitch() {
 
   return (
     <Stack direction="row" spacing={1} alignItems="center">
-      <Typography style={{ whiteSpace: "nowrap" }}>Projection: Pers</Typography>
+      <Typography style={{ whiteSpace: "nowrap" }}>3D編集</Typography>
       <Switch
         checked={mainCameraKey === "orthographicCamera"}
         onChange={handleChange}
       />
-      <Typography style={{ whiteSpace: "nowrap" }}>Ortho</Typography>
+      <Typography style={{ whiteSpace: "nowrap" }}>平面2D編集</Typography>
     </Stack>
   );
 }

@@ -348,28 +348,6 @@ const tools: ToolDefinition[] = [
       required: ['config'],
     },
   },
-  {
-    name: 'ors_list_procedures',
-    description: 'List available procedural data generation procedures and their current status.',
-    inputSchema: { type: 'object', properties: {} },
-  },
-  {
-    name: 'ors_run_procedure',
-    description: 'Run a procedural data generation procedure asynchronously. Use ors_get_procedure_status to poll. Requires admin authentication.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        procedure: { type: 'string', description: 'Procedure ID, e.g. generate-save-data' },
-        options: { type: 'object', description: 'Procedure options. For generate-save-data: { refreshOsm?: boolean }. The target line/range comes from the current save data.' },
-      },
-      required: ['procedure'],
-    },
-  },
-  {
-    name: 'ors_get_procedure_status',
-    description: 'Get the current procedural data generation job status and recent logs.',
-    inputSchema: { type: 'object', properties: {} },
-  },
 ]
 
 function getObject(value: unknown) {
@@ -410,15 +388,6 @@ async function callTool(name: string, rawArguments: unknown) {
       return ors.request('setProceduralGenerationConfig', {
         config: getObject(args.config ?? args),
       });
-    case 'ors_list_procedures':
-      return ors.request('listProcedures');
-    case 'ors_run_procedure':
-      return ors.request('runProcedure', {
-        procedure: String(args.procedure ?? ''),
-        options: getObject(args.options),
-      });
-    case 'ors_get_procedure_status':
-      return ors.request('getProcedureStatus');
     default:
       throw new Error(`unknown tool: ${name}`);
   }

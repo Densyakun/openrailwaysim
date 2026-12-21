@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  Alert, Button, CircularProgress, Divider, MenuItem, Paper, Select, Stack, TextField, Typography,
+  Alert, Button, CircularProgress, Divider, Link, MenuItem, Paper, Select, Stack, TextField, Typography,
 } from '@mui/material';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import CloudDownloadIcon from '@mui/icons-material/CloudDownload';
@@ -91,6 +91,16 @@ export default function OsmImportPanel() {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [downloaded, setDownloaded] = useState<FeatureCollection>();
+  const [relationKeyword, setRelationKeyword] = useState('');
+  const [relationSearchLoading, setRelationSearchLoading] = useState(false);
+  const [relationSearchError, setRelationSearchError] = useState('');
+  const [relationCandidates, setRelationCandidates] = useState<{
+    id: number;
+    name: string;
+    route: string;
+    ref: string;
+    network: string;
+  }[]>([]);
   const [usedEndpointName, setUsedEndpointName] = useState('');
   const [targetMode, setTargetMode] = useState<'new' | 'append'>('new');
   const [newId, setNewId] = useState('osm-railway');
@@ -189,6 +199,52 @@ export default function OsmImportPanel() {
     }
   };
 
+  const handleSearchRelations = async () => {
+    setRelationSearchError('');
+    const bbox = parseBBox(south, west, north, east);
+    if (!bbox) {
+      setRelationSearchError('bbox はすべて数値で、南<北・西<東になるように入力してください');
+      return;
+    }
+
+    setRelationSearchLoading(true);
+    setProgress('Overpass API でリレーションを検索しています...');
+    try {
+      const query = `[out:json][timeout:120];
+relation["type"="route"](${bbox.south},${bbox.west},${bbox.north},${bbox.east});
+out tags;`;
+      const endpointIds = endpointId === 'auto' ? defaultOverpassEndpointIds : [endpointId];
+      const result = await fetchOsm(query, endpointIds, setProgress);
+      const keyword = relationKeyword.trim().toLowerCase();
+      const candidates = result.osm.elements
+        .filter(element => element.type === 'relation' && element.tags)
+        .map(element => ({
+          id: element.id,
+          name: element.tags?.name ?? '',
+          route: element.tags?.route ?? '',
+          ref: element.tags?.ref ?? '',
+          network: element.tags?.network ?? '',
+        }))
+        .filter(candidate => !keyword || [
+          String(candidate.id),
+          candidate.name,
+          candidate.route,
+          candidate.ref,
+          candidate.network,
+        ].join(' ').toLowerCase().includes(keyword))
+        .sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id)
+        .slice(0, 100);
+      setRelationCandidates(candidates);
+      if (!candidates.length)
+        setRelationSearchError('条件に一致するOSMリレーションが見つかりませんでした');
+    } catch (error) {
+      setRelationSearchError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRelationSearchLoading(false);
+      setProgress('');
+    }
+  };
+
   const handleAdd = () => {
     setError('');
     setMessage('');
@@ -273,6 +329,65 @@ export default function OsmImportPanel() {
         <TextField size="small" label="北 (north)" value={north} onChange={e => setNorth(e.target.value)} fullWidth />
         <TextField size="small" label="東 (east)" value={east} onChange={e => setEast(e.target.value)} fullWidth />
       </Stack>
+
+      <Divider />
+
+      <Typography variant="subtitle2" fontWeight="bold">OSM Relation ID を調べる</Typography>
+      <Typography variant="caption" color="text.secondary">
+        現在のbbox内にあるrouteリレーションを検索し、IDとOpenStreetMapへのリンクを表示します。
+      </Typography>
+      <Stack direction="row" spacing={1}>
+        <TextField
+          size="small"
+          label="名前・路線名・IDで絞り込み"
+          value={relationKeyword}
+          onChange={e => setRelationKeyword(e.target.value)}
+          fullWidth
+        />
+        <Button
+          variant="outlined"
+          onClick={handleSearchRelations}
+          disabled={relationSearchLoading}
+        >
+          {relationSearchLoading ? '検索中...' : '検索'}
+        </Button>
+      </Stack>
+      <Button
+        size="small"
+        variant="text"
+        component="a"
+        href="https://www.openstreetmap.org/"
+        target="_blank"
+        rel="noreferrer"
+      >
+        OpenStreetMapを開く
+      </Button>
+      {relationSearchError && <Alert severity="warning" onClose={() => setRelationSearchError('')}>{relationSearchError}</Alert>}
+      {relationCandidates.map(candidate => <Paper key={candidate.id} variant="outlined" sx={{ p: 1 }}>
+        <Stack spacing={0.25}>
+          <Link
+            href={`https://www.openstreetmap.org/relation/${candidate.id}`}
+            target="_blank"
+            rel="noreferrer"
+            variant="body2"
+          >
+            {candidate.name || candidate.ref || `relation ${candidate.id}`}
+          </Link>
+          <Typography variant="caption" color="text.secondary">
+            Relation ID: {candidate.id}
+            {candidate.route ? ` / route: ${candidate.route}` : ''}
+            {candidate.ref ? ` / ref: ${candidate.ref}` : ''}
+            {candidate.network ? ` / network: ${candidate.network}` : ''}
+          </Typography>
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={() => setFilter(`relation(id:${candidate.id});`)}
+          >
+            抽出条件に設定
+          </Button>
+        </Stack>
+      </Paper>)}
 
       <Divider />
 

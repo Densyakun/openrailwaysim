@@ -16,7 +16,6 @@ import {
   downloadJSON, uploadJSON, copyToClipboard, pasteFromClipboard,
   TrackModelExportData, TrainExportData,
 } from '@/lib/dataExchange';
-import ProceduralGenerationPanel from './ProceduralGenerationPanel';
 
 export default function DataExchangePanel() {
   const [snackbar, setSnackbar] = useState<{ open: boolean; message: string; severity: 'success' | 'error' }>({
@@ -206,7 +205,6 @@ export default function DataExchangePanel() {
 
       <Divider sx={{ my: 1 }} />
 
-      <ProceduralGenerationPanel />
 
       <Snackbar
         open={snackbar.open}

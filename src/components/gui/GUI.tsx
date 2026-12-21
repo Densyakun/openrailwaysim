@@ -30,10 +30,12 @@ import DiagramsTabPanel from './DiagramsTabPanel';
 import CameraPositionChip from '../CameraPositionChip';
 import FpsChip from '../FpsChip';
 import PerformanceDetailPanel from '../PerformanceDetailPanel';
+import Compass from '../Compass';
 import TerrainsTabPanel from './TerrainsTabPanel';
 import SwitchPlacementPanel from './SwitchPlacementPanel';
 import { store } from '@/lib/game';
 import SaveLoadingOverlay from '../SaveLoadingOverlay';
+import { camerasState } from '../cameras-and-controls/Cameras';
 
 const horizontalScrollSx = {
   overflowX: 'auto',
@@ -130,6 +132,12 @@ export default function GUI() {
   const { showSaveSuccess, saveNotificationMessage } = useSnapshot(clientState);
   const hideTabBar = selectedTab === "trains" && !!activeTrainId;
 
+  // 編集モードの切り替えはFeature collectionsとTracksメニューでのみ使用し、それ以外は3D編集（Pers投影）に戻す
+  useEffect(() => {
+    if (selectedTab !== "featureCollections" && selectedTab !== "tracks")
+      camerasState.mainCameraKey = "perspectiveCamera";
+  }, [selectedTab]);
+
   useEffect(() => {
     const checkMissingTrains = () => {
       if (trainsState.activeTrainId && !store.data.trains[trainsState.activeTrainId]) {
@@ -163,6 +171,7 @@ export default function GUI() {
   >
     <SaveLoadingOverlay />
     <PerformanceDetailPanel />
+    <Compass />
     <TopInfo />
     <Stack
       justifyContent="flex-end"

@@ -36,14 +36,72 @@ export default function CameraControls() {
   const { mainControlsKey } = useSnapshot(cameraControlsModeState)
   const { editingTrainFormat } = useSnapshot(trainsTabPanelState);
   const { selectedTab } = useSnapshot(guiState);
-  const { camera } = useThree();
+  const { camera, gl } = useThree();
 
   const isPreviewMode = !!editingTrainFormat && selectedTab === "trains";
+  const is2DEditing = mainCameraKey === "orthographicCamera"
+    && (selectedTab === "featureCollections" || selectedTab === "tracks");
   const activeControlsKey = isPreviewMode ? "orbitControls" : mainControlsKey;
 
   const orbitControlsRef = React.useRef<OrbitControlsImpl | null>(null);
   const mapControlsRef = React.useRef<MapControlsImpl | null>(null);
   const lastTarget = React.useRef(new THREE.Vector3());
+  const topDownHeightRef = React.useRef(0);
+  const rotation2DAngleRef = React.useRef(0);
+  const is2DEditingRef = React.useRef(false);
+  is2DEditingRef.current = is2DEditing;
+
+  React.useEffect(() => {
+    const element = gl.domElement;
+    let activePointerId: number | null = null;
+    let lastX = 0;
+
+    const isRotateButton = (event: PointerEvent) =>
+      event.button === 2 || (event.button === 0 && event.shiftKey);
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!is2DEditingRef.current || !isRotateButton(event)) return;
+      activePointerId = event.pointerId;
+      lastX = event.clientX;
+      element.setPointerCapture?.(event.pointerId);
+      event.preventDefault();
+      event.stopPropagation();
+    };
+
+    const handlePointerMove = (event: PointerEvent) => {
+      if (activePointerId !== event.pointerId) return;
+      const deltaX = event.clientX - lastX;
+      lastX = event.clientX;
+      rotation2DAngleRef.current -= deltaX * 0.01;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+
+    const handlePointerUp = (event: PointerEvent) => {
+      if (activePointerId !== event.pointerId) return;
+      activePointerId = null;
+      element.releasePointerCapture?.(event.pointerId);
+      event.preventDefault();
+      event.stopPropagation();
+    };
+
+    const handleContextMenu = (event: MouseEvent) => {
+      if (is2DEditingRef.current) event.preventDefault();
+    };
+
+    element.addEventListener('pointerdown', handlePointerDown, true);
+    element.addEventListener('pointermove', handlePointerMove, true);
+    element.addEventListener('pointerup', handlePointerUp, true);
+    element.addEventListener('pointercancel', handlePointerUp, true);
+    element.addEventListener('contextmenu', handleContextMenu, true);
+    return () => {
+      element.removeEventListener('pointerdown', handlePointerDown, true);
+      element.removeEventListener('pointermove', handlePointerMove, true);
+      element.removeEventListener('pointerup', handlePointerUp, true);
+      element.removeEventListener('pointercancel', handlePointerUp, true);
+      element.removeEventListener('contextmenu', handleContextMenu, true);
+    };
+  }, [gl]);
 
   const getActiveControls = React.useCallback(() => {
     return activeControlsKey === "mapControls"
@@ -121,7 +179,67 @@ export default function CameraControls() {
   useFrame(() => {
     const controls = getActiveControls();
     if (controls) syncTarget(controls);
+
+    if (!is2DEditing) {
+      topDownHeightRef.current = 0;
+      rotation2DAngleRef.current = 0;
+      return;
+    }
+
+    const orthographicCamera = cameraRefs["orthographicCamera"] as THREE.OrthographicCamera | undefined;
+    if (!orthographicCamera || !controls) return;
+
+    // 2D編集では常に真上から北を画面上方向にして表示する
+    if (topDownHeightRef.current <= 0) {
+      const perspectiveCamera = cameraRefs["perspectiveCamera"] as THREE.PerspectiveCamera | undefined;
+      topDownHeightRef.current = Math.max(
+        100,
+        perspectiveCamera ? perspectiveCamera.position.distanceTo(lastTarget.current) : 1000,
+      );
+    }
+
+    // 真上からの視点を維持したまま、水平面内で回転できるようにする
+    orthographicCamera.up.set(0, 0, -1).applyAxisAngle(
+      new THREE.Vector3(0, 1, 0),
+      rotation2DAngleRef.current,
+    );
+    const target = controls.target;
+    orthographicCamera.position.set(
+      target.x,
+      target.y + topDownHeightRef.current,
+      target.z,
+    );
+    orthographicCamera.lookAt(target);
+    orthographicCamera.updateMatrixWorld();
   });
+
+  const controlsMouseButtons = is2DEditing
+    ? {
+      LEFT: THREE.MOUSE.PAN,
+      MIDDLE: THREE.MOUSE.DOLLY,
+      RIGHT: THREE.MOUSE.PAN,
+    }
+    : isPreviewMode
+      ? {
+        LEFT: THREE.MOUSE.PAN,
+        MIDDLE: THREE.MOUSE.DOLLY,
+        RIGHT: THREE.MOUSE.ROTATE,
+      }
+      : {
+        LEFT: THREE.MOUSE.ROTATE,
+        MIDDLE: THREE.MOUSE.DOLLY,
+        RIGHT: THREE.MOUSE.PAN,
+      };
+
+  const controlsTouches = is2DEditing || isPreviewMode
+    ? {
+      ONE: THREE.TOUCH.PAN,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    }
+    : {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
 
   return activeControlsKey === "mapControls" ? (
     <MapControls
@@ -130,6 +248,10 @@ export default function CameraControls() {
       camera={cameraRefs[mainCameraKey] as THREE.Camera}
       zoomSpeed={5}
       minDistance={1}
+      enableRotate={!is2DEditing}
+      mouseButtons={controlsMouseButtons}
+      touches={controlsTouches}
+      screenSpacePanning={is2DEditing || !isPreviewMode}
       onChange={handleMapChange}
     />
   ) : (
@@ -139,23 +261,10 @@ export default function CameraControls() {
       camera={cameraRefs[mainCameraKey] as THREE.Camera}
       zoomSpeed={5}
       minDistance={1}
-      mouseButtons={isPreviewMode ? {
-        LEFT: THREE.MOUSE.PAN,
-        MIDDLE: THREE.MOUSE.DOLLY,
-        RIGHT: THREE.MOUSE.ROTATE
-      } : {
-        LEFT: THREE.MOUSE.ROTATE,
-        MIDDLE: THREE.MOUSE.DOLLY,
-        RIGHT: THREE.MOUSE.PAN
-      }}
-      touches={isPreviewMode ? {
-        ONE: THREE.TOUCH.PAN,
-        TWO: THREE.TOUCH.DOLLY_PAN
-      } : {
-        ONE: THREE.TOUCH.ROTATE,
-        TWO: THREE.TOUCH.DOLLY_PAN
-      }}
-      screenSpacePanning={!isPreviewMode}
+      enableRotate={!is2DEditing}
+      mouseButtons={controlsMouseButtons}
+      touches={controlsTouches}
+      screenSpacePanning={is2DEditing || !isPreviewMode}
       onChange={handleOrbitChange}
     />
   )

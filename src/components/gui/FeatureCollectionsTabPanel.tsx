@@ -32,6 +32,7 @@ import BuildingSettingsPanel from './BuildingSettingsPanel';
 import FeatureCollectionFilterControls from './FeatureCollectionFilterControls';
 import SceneVisibilityControls from './SceneVisibilityControls';
 import { useStoreData } from "@/lib/client/useStoreData";
+import CameraSwitch from '../cameras-and-controls/CameraSwitch';
 
 export type CurveSegmentRange = {
   startIndex: number;
@@ -363,6 +364,7 @@ function MainMenu() {
         <div>Selected: {gisState.selectedFeatures.length}</div>
         {Object.keys(count).map(key => <div key={key}> {key}: {count[key]}</div>)}
       </Stack>
+      <CameraSwitch />
       <FeatureCollectionFilterControls />
       <SceneVisibilityControls showTrackModels title="他の項目の表示" />
       <Button variant='contained' startIcon={<DeselectIcon />} disabled={!gisState.selectedFeatures.length} onClick={() => {

@@ -6,7 +6,6 @@ import DeleteIcon from '@mui/icons-material/Delete';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import LogoutIcon from '@mui/icons-material/Logout';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
-import CameraSwitch from '../cameras-and-controls/CameraSwitch';
 import CameraControlsSwitch from '../cameras-and-controls/CameraControlsSwitch';
 import { Button, Paper, Stack, TextField, Typography, Chip, Dialog, DialogTitle, DialogContent, DialogContentText, DialogActions, Accordion, AccordionSummary, AccordionDetails, List, ListItem, ListItemButton, ListItemText, IconButton, Tooltip, Switch, FormControlLabel, Slider } from '@mui/material';
 import { socket } from '../Client';
@@ -150,7 +149,6 @@ export default function Settings() {
         />
       )}
       <Typography variant="h5" component="h1">Camera settings</Typography>
-      <CameraSwitch />
       <CameraFarTextField />
       <Typography variant="h5" component="h1">Controls settings</Typography>
       <CameraControlsSwitch />

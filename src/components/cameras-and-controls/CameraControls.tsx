@@ -7,6 +7,10 @@ import { camerasState } from './Cameras'
 import { useFrame, useThree } from '@react-three/fiber'
 import { trainsTabPanelState } from '@/lib/client/trains'
 import { guiState } from '@/lib/client/gui'
+import {
+  clear2DNavigationNorthUpRequest,
+  consume2DNavigationNorthUpRequest,
+} from './camera2DNavigation'
 
 export type ControlsRefs = {
   [key: string]: OrbitControlsImpl
@@ -183,7 +187,12 @@ export default function CameraControls() {
     if (!is2DEditing) {
       topDownHeightRef.current = 0;
       rotation2DAngleRef.current = 0;
+      clear2DNavigationNorthUpRequest();
       return;
+    }
+
+    if (consume2DNavigationNorthUpRequest()) {
+      rotation2DAngleRef.current = 0;
     }
 
     const orthographicCamera = cameraRefs["orthographicCamera"] as THREE.OrthographicCamera | undefined;

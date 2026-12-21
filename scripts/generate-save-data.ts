@@ -807,17 +807,8 @@ function createSavedTrain(
   };
 }
 
-type SurroundingArea = {
-  id: string;
-  bbox: [south: number, west: number, north: number, east: number];
-  center: [lon: number, lat: number];
-};
-
-const surroundingAreas: SurroundingArea[] = [
-  { id: "shinjuku", bbox: [35.680, 139.690, 35.700, 139.715], center: [139.7006, 35.6896] },
-  { id: "tokyo", bbox: [35.675, 139.755, 35.690, 139.775], center: [139.7671, 35.6812] },
-  { id: "osaki", bbox: [35.610, 139.720, 35.635, 139.745], center: [139.7286, 35.6197] },
-];
+const surroundingRailwayDistanceMeters = 1000;
+const surroundingRailwayCacheName = "yamanote-surrounding-railways-1km";
 
 const buildingPoints: { id: string; coordinate: [lon: number, lat: number] }[] = [
   { id: "shinjuku", coordinate: [139.7006, 35.6896] },
@@ -1082,52 +1073,162 @@ function createSkytreeFeatures(): Feature[] {
   ];
 }
 
-function createMainLineLocator(lines: Position[][]) {
-  const cellSize = 0.0005;
-  const buckets = new Map<string, Position[]>();
+function expandCoordinateBbox(
+  coordinates: Position[],
+  marginMeters: number,
+): [south: number, west: number, north: number, east: number] {
+  let south = Infinity;
+  let west = Infinity;
+  let north = -Infinity;
+  let east = -Infinity;
 
-  const bucketKey = (longitude: number, latitude: number) =>
-    `${Math.floor(longitude / cellSize)}:${Math.floor(latitude / cellSize)}`;
+  coordinates.forEach(coordinate => {
+    south = Math.min(south, coordinate[1]);
+    west = Math.min(west, coordinate[0]);
+    north = Math.max(north, coordinate[1]);
+    east = Math.max(east, coordinate[0]);
+  });
 
-  lines.forEach(coordinates => {
-    sampleCoordinates(coordinates, 10).forEach(coordinate => {
-      const key = bucketKey(coordinate[0], coordinate[1]);
-      const bucket = buckets.get(key);
-      if (bucket) bucket.push(coordinate);
-      else buckets.set(key, [coordinate]);
+  const latitudeMargin = marginMeters / 110540;
+  const longitudeMargin = marginMeters / (111320 * Math.cos((south + north) * Math.PI / 360));
+  return [south - latitudeMargin, west - longitudeMargin, north + latitudeMargin, east + longitudeMargin];
+}
+
+function createLineProximity(lines: Position[][]) {
+  let totalLongitude = 0;
+  let totalLatitude = 0;
+  let count = 0;
+
+  lines.forEach(line => {
+    line.forEach(coordinate => {
+      totalLongitude += coordinate[0];
+      totalLatitude += coordinate[1];
+      count++;
     });
   });
 
-  return (coordinate: Position, tolerance = 8) => {
-    const cellX = Math.floor(coordinate[0] / cellSize);
-    const cellY = Math.floor(coordinate[1] / cellSize);
-    for (let x = cellX - 1; x <= cellX + 1; x++) {
-      for (let y = cellY - 1; y <= cellY + 1; y++) {
-        const bucket = buckets.get(`${x}:${y}`);
-        if (!bucket) continue;
-        if (bucket.some(sample => coordinateDistanceMeters(sample, coordinate) <= tolerance))
-          return true;
+  const originLongitude = count ? totalLongitude / count : 0;
+  const originLatitude = count ? totalLatitude / count : 0;
+  const metersPerLongitude = 111320 * Math.cos(originLatitude * Math.PI / 180);
+  const metersPerLatitude = 110540;
+  const project = (coordinate: Position): [number, number] => [
+    (coordinate[0] - originLongitude) * metersPerLongitude,
+    (coordinate[1] - originLatitude) * metersPerLatitude,
+  ];
+
+  const segments: [number, number, number, number][] = [];
+  lines.forEach(line => {
+    for (let index = 1; index < line.length; index++) {
+      const a = project(line[index - 1]);
+      const b = project(line[index]);
+      segments.push([a[0], a[1], b[0], b[1]]);
+    }
+  });
+
+  const cellSize = 500;
+  const grid = new Map<string, number[]>();
+
+  segments.forEach(([ax, az, bx, bz], index) => {
+    const minCellX = Math.floor(Math.min(ax, bx) / cellSize);
+    const maxCellX = Math.floor(Math.max(ax, bx) / cellSize);
+    const minCellZ = Math.floor(Math.min(az, bz) / cellSize);
+    const maxCellZ = Math.floor(Math.max(az, bz) / cellSize);
+
+    for (let x = minCellX; x <= maxCellX; x++) {
+      for (let z = minCellZ; z <= maxCellZ; z++) {
+        const key = `${x}:${z}`;
+        const indices = grid.get(key);
+        if (indices) indices.push(index);
+        else grid.set(key, [index]);
       }
     }
+  });
+
+  const isNear = (coordinate: Position, maxDistance: number) => {
+    if (!segments.length) return false;
+
+    const [px, pz] = project(coordinate);
+    const cellX = Math.floor(px / cellSize);
+    const cellZ = Math.floor(pz / cellSize);
+    const searchRadius = Math.ceil(maxDistance / cellSize) + 1;
+    const maxDistanceSquared = maxDistance * maxDistance;
+
+    for (let x = cellX - searchRadius; x <= cellX + searchRadius; x++) {
+      for (let z = cellZ - searchRadius; z <= cellZ + searchRadius; z++) {
+        const indices = grid.get(`${x}:${z}`);
+        if (!indices) continue;
+
+        for (const index of indices) {
+          const [ax, az, bx, bz] = segments[index];
+          const abx = bx - ax;
+          const abz = bz - az;
+          const apx = px - ax;
+          const apz = pz - az;
+          const lengthSquared = abx * abx + abz * abz;
+          let t = lengthSquared > 0 ? (apx * abx + apz * abz) / lengthSquared : 0;
+          t = Math.max(0, Math.min(1, t));
+          const dx = apx - abx * t;
+          const dz = apz - abz * t;
+          if (dx * dx + dz * dz <= maxDistanceSquared) return true;
+        }
+      }
+    }
+
     return false;
   };
+
+  return { isNear };
 }
 
-function createFeatureOverlapTest(isNearMainLine: (coordinate: Position, tolerance?: number) => boolean) {
-  return (feature: Feature) => {
-    const coordinates = getFeatureCoordinates(feature);
-    if (coordinates.length < 2) return false;
-    let nearCount = 0;
-    for (const coordinate of coordinates) {
-      if (isNearMainLine(coordinate)) nearCount++;
-    }
-    return nearCount / coordinates.length >= 0.85;
-  };
+function isFeatureNearLine(
+  feature: Feature,
+  proximity: ReturnType<typeof createLineProximity>,
+  maxDistance: number,
+) {
+  return getFeatureCoordinates(feature).some(coordinate => proximity.isNear(coordinate, maxDistance));
+}
+
+function isFeatureCoveredByLine(
+  feature: Feature,
+  proximity: ReturnType<typeof createLineProximity>,
+  tolerance: number,
+) {
+  const coordinates = getFeatureCoordinates(feature);
+  if (!coordinates.length) return false;
+  return coordinates.every(coordinate => proximity.isNear(coordinate, tolerance));
+}
+
+function getOsmWayId(feature: Feature) {
+  const rawId = typeof feature.id === "string"
+    ? feature.id
+    : String(feature.properties?.["@id"] ?? "");
+  const match = /^way\/(\d+)$/.exec(rawId);
+  return match ? Number(match[1]) : undefined;
+}
+
+function findNearestStation(feature: Feature, stations: Station[]) {
+  const coordinates = getFeatureCoordinates(feature);
+  let bestStation: Station | undefined;
+  let bestDistance = Infinity;
+
+  coordinates.forEach(coordinate => {
+    stations.forEach(station => {
+      const distance = coordinateDistanceMeters(coordinate, station.coordinate);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        bestStation = station;
+      }
+    });
+  });
+
+  return bestStation;
 }
 
 async function createYamanoteSurroundings(
   yamanoteCoordinates: Position[],
   mainLineCoordinates: Position[][],
+  stations: Station[],
+  mainLineWayIds: Set<number>,
   options: {
     terrainEnabled: boolean;
     terrainInterval: number;
@@ -1135,70 +1236,71 @@ async function createYamanoteSurroundings(
   },
 ) {
   const railwayResponses: OsmResponse[] = [];
-
-  for (const area of surroundingAreas) {
-    const [south, west, north, east] = area.bbox;
-    const query = `[out:json][timeout:180];
+  const [south, west, north, east] = expandCoordinateBbox(
+    yamanoteCoordinates,
+    surroundingRailwayDistanceMeters,
+  );
+  const railwayQuery = `[out:json][timeout:300];
 (
-  way["railway"~"rail|light_rail|subway|tram"](${south},${west},${north},${east});
+  way["railway"~"^(rail|light_rail|subway|tram|monorail)$"](${south},${west},${north},${east});
   way["railway"="platform"](${south},${west},${north},${east});
   node["railway"="station"](${south},${west},${north},${east});
 );
 out geom;`;
 
-    try {
-      railwayResponses.push(await loadCachedOsm(`yamanote-${area.id}-railways`, query));
-    } catch (error) {
-      console.warn(`[yamanote] ${area.id} 周辺の線路を取得できませんでした: ${error}`);
-    }
+  try {
+    railwayResponses.push(await loadCachedOsm(surroundingRailwayCacheName, railwayQuery));
+  } catch (error) {
+    console.warn(`[yamanote] 周辺の線路を取得できませんでした: ${error}`);
   }
 
   const buildingResponses: OsmResponse[] = [];
 
   if (options.buildingsEnabled) {
-  for (const point of buildingPoints) {
-    const [lon, lat] = point.coordinate;
-    const query = `[out:json][timeout:180];
+    for (const point of buildingPoints) {
+      const [lon, lat] = point.coordinate;
+      const query = `[out:json][timeout:180];
 way["building"](around:250,${lat},${lon});
 out geom;`;
 
+      try {
+        buildingResponses.push(await loadCachedOsm(`yamanote-${point.id}-buildings`, query));
+      } catch (error) {
+        console.warn(`[yamanote] ${point.id} 周辺の建物を取得できませんでした: ${error}`);
+      }
+    }
+
     try {
-      buildingResponses.push(await loadCachedOsm(`yamanote-${point.id}-buildings`, query));
+      buildingResponses.push(await loadBuildingsAlongLine(yamanoteCoordinates));
     } catch (error) {
-      console.warn(`[yamanote] ${point.id} 周辺の建物を取得できませんでした: ${error}`);
+      console.warn(`[yamanote] 沿線の建物を取得できませんでした: ${error}`);
     }
   }
 
-  try {
-    buildingResponses.push(await loadBuildingsAlongLine(yamanoteCoordinates));
-  } catch (error) {
-    console.warn(`[yamanote] 沿線の建物を取得できませんでした: ${error}`);
-  }
-  }
-
   const yamanoteSamples = sampleCoordinates(yamanoteCoordinates, 100);
+  const mainLineProximity = createLineProximity(mainLineCoordinates);
   const stationFeatures = mergeOsmFeatures(railwayResponses, "station")
-    .filter(feature => isFeatureNear(feature, yamanoteSamples, 500));
-  const stationSamples = stationFeatures.flatMap(getFeatureCoordinates);
-  const osakiArea = surroundingAreas.find(area => area.id === "osaki");
-  const osakiSamples = osakiArea ? [osakiArea.center] : [];
-
-  const isNearMainLine = createMainLineLocator(mainLineCoordinates);
-  const overlapsMainLine = createFeatureOverlapTest(isNearMainLine);
+    .filter(feature => isFeatureNearLine(
+      feature,
+      mainLineProximity,
+      surroundingRailwayDistanceMeters,
+    ));
   const railwayFeatures = mergeOsmFeatures(railwayResponses, "railway")
     .filter(feature => {
-      if (!isFeatureNear(feature, yamanoteSamples, 300)) return false;
-      // 本線と重複する線路は名前ではなく位置で除外する
-      if (overlapsMainLine(feature)) return false;
+      if (!isFeatureNearLine(feature, mainLineProximity, surroundingRailwayDistanceMeters))
+        return false;
+
+      const wayId = getOsmWayId(feature);
+      if (wayId !== undefined && mainLineWayIds.has(wayId)) return false;
 
       const properties = feature.properties ?? {};
-      const service = String(properties.service ?? "");
       if (properties.railway === "platform") return true;
-      if (/yard|siding|spur|crossover/.test(service)) return true;
-      if (isFeatureNear(feature, stationSamples, 120)) return true;
-      if (osakiSamples.length && isFeatureNear(feature, osakiSamples, 500)) return true;
 
-      return false;
+      const service = String(properties.service ?? "");
+      if (/yard|siding|spur|crossover/.test(service)) return true;
+      if (isFeatureCoveredByLine(feature, mainLineProximity, 1.5)) return false;
+
+      return true;
     });
 
   const buildingFeatures = options.buildingsEnabled
@@ -1210,10 +1312,19 @@ out geom;`;
 
   const featureCollections: { [key: string]: { value: FeatureCollection } } = {};
 
-  if (railwayFeatures.length)
-    featureCollections["yamanote-surrounding-railways"] = {
-      value: createOsmFeatureCollection(railwayFeatures),
+  const railwayFeaturesByArea = new Map<string, Feature[]>();
+  railwayFeatures.forEach(feature => {
+    const areaId = findNearestStation(feature, stations)?.id ?? "other";
+    const areaFeatures = railwayFeaturesByArea.get(areaId);
+    if (areaFeatures) areaFeatures.push(feature);
+    else railwayFeaturesByArea.set(areaId, [feature]);
+  });
+
+  for (const [areaId, areaFeatures] of railwayFeaturesByArea) {
+    featureCollections[`yamanote-surrounding-railways-${areaId}`] = {
+      value: createOsmFeatureCollection(areaFeatures),
     };
+  }
 
   if (stationFeatures.length)
     featureCollections["yamanote-surrounding-stations"] = {
@@ -1893,9 +2004,17 @@ async function main() {
 
     if (line.id === "yamanote") {
       try {
+        const mainLineWayIds = new Set<number>();
+        relationPairs.forEach(pair => {
+          (pair.relation.members ?? []).forEach(member => {
+            if (member.type === "way") mainLineWayIds.add(member.ref);
+          });
+        });
         const surroundings = await createYamanoteSurroundings(
-          assembledLines[0].coordinates,
-          assembledLines.map(assembledLine => assembledLine.coordinates),
+          generatedAlignments[0].coordinates,
+          generatedAlignments.map(assembledLine => assembledLine.coordinates),
+          line.stations,
+          mainLineWayIds,
           {
             terrainEnabled: terrainSettings.enabled,
             terrainInterval: terrainSettings.sampleIntervalMeters,
@@ -1905,14 +2024,17 @@ async function main() {
         Object.assign(saveData.featureCollections, surroundings.featureCollections);
         Object.assign(saveData.terrains, surroundings.terrains);
 
-        const railwayCount = surroundings.featureCollections["yamanote-surrounding-railways"]?.value.features.length ?? 0;
+        const railwayCollections = Object.entries(surroundings.featureCollections)
+          .filter(([id]) => id.startsWith("yamanote-surrounding-railways-"));
+        const railwayCount = railwayCollections
+          .reduce((total, [, collection]) => total + collection.value.features.length, 0);
         const buildingCount = surroundings.featureCollections["yamanote-buildings"]?.value.features.length ?? 0;
         const terrainTileCount = Object.values(
           surroundings.terrains as { [tileY: string]: { [tileX: string]: unknown } },
         ).reduce((total, tiles) => total + Object.keys(tiles).length, 0);
-        console.log(`[yamanote] 周辺線路 ${railwayCount} 件、建物 ${buildingCount} 件、地形 ${terrainTileCount} タイル`);
+        console.log(`[yamanote] 周辺線路 ${railwayCount} 件 (${railwayCollections.length} エリア)、建物 ${buildingCount} 件、地形 ${terrainTileCount} タイル`);
       } catch (error) {
-        console.warn(`[yamanote] 周辺チE�Eタを追加できませんでした: ${error}`);
+        console.warn(`[yamanote] 周辺データを追加できませんでした: ${error}`);
       }
     } else {
       if (terrainSettings.enabled) {

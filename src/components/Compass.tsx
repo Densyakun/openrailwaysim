@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { Box, Typography } from '@mui/material';
 import { useSnapshot } from 'valtio';
 import { camerasState } from './cameras-and-controls/Cameras';
+import { request2DNavigationNorthUp } from './cameras-and-controls/camera2DNavigation';
 import { guiState } from '@/lib/client/gui';
 
 const north = new THREE.Vector3();
@@ -35,20 +36,33 @@ export default function Compass() {
 
   if (!is2DEditing) return null;
 
-  return <Box sx={{
-    position: 'fixed',
-    top: 'calc(env(safe-area-inset-top) + 44px)',
-    right: 10,
-    width: 64,
-    height: 64,
-    borderRadius: '50%',
-    bgcolor: 'rgba(0, 0, 0, 0.65)',
-    border: '1px solid rgba(255, 255, 255, 0.4)',
-    color: 'white',
-    zIndex: 1400,
-    pointerEvents: 'none',
-    userSelect: 'none',
-  }}>
+  return <Box
+    component="button"
+    type="button"
+    onClick={request2DNavigationNorthUp}
+    aria-label="北を上にする"
+    title="北を上にする"
+    sx={{
+      position: 'fixed',
+      top: 'calc(env(safe-area-inset-top) + 44px)',
+      right: 10,
+      width: 64,
+      height: 64,
+      p: 0,
+      appearance: 'none',
+      borderRadius: '50%',
+      bgcolor: 'rgba(0, 0, 0, 0.65)',
+      border: '1px solid rgba(255, 255, 255, 0.4)',
+      color: 'white',
+      zIndex: 1400,
+      pointerEvents: 'auto',
+      cursor: 'pointer',
+      userSelect: 'none',
+      '&:active': {
+        bgcolor: 'rgba(0, 0, 0, 0.8)',
+      },
+    }}
+  >
     <Box
       ref={dialRef}
       sx={{

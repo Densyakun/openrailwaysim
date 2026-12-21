@@ -103,6 +103,136 @@ function pushTopSurface(
   }
 }
 
+function writeFlatTriangle(
+  positions: Float32Array,
+  normals: Float32Array,
+  uvs: Float32Array,
+  vertexOffset: number,
+  p0: [number, number, number, number, number],
+  p1: [number, number, number, number, number],
+  p2: [number, number, number, number, number],
+) {
+  const ax = p1[0] - p0[0];
+  const ay = p1[1] - p0[1];
+  const az = p1[2] - p0[2];
+  const bx = p2[0] - p0[0];
+  const by = p2[1] - p0[1];
+  const bz = p2[2] - p0[2];
+  let nx = ay * bz - az * by;
+  let ny = az * bx - ax * bz;
+  let nz = ax * by - ay * bx;
+  const length = Math.hypot(nx, ny, nz);
+  if (length > 1e-12) {
+    nx /= length;
+    ny /= length;
+    nz /= length;
+  } else {
+    nx = 0;
+    ny = 1;
+    nz = 0;
+  }
+
+  const points = [p0, p1, p2];
+  for (let index = 0; index < 3; index++) {
+    const point = points[index];
+    const vertex = vertexOffset + index;
+    positions[vertex * 3] = point[0];
+    positions[vertex * 3 + 1] = point[1];
+    positions[vertex * 3 + 2] = point[2];
+    normals[vertex * 3] = nx;
+    normals[vertex * 3 + 1] = ny;
+    normals[vertex * 3 + 2] = nz;
+    uvs[vertex * 2] = point[3];
+    uvs[vertex * 2 + 1] = point[4];
+  }
+}
+
+function buildTopSurfaceGeometry(
+  heightmap: HeightmapType,
+  terrainSize: number,
+  step: number,
+  edges: TerrainNeighborEdges,
+) {
+  const N = heightmapSize;
+  const cellsX = Math.ceil((N - 1) / step);
+  const cellsY = cellsX;
+  const maxVertices = cellsX * cellsY * 6;
+  const positions = new Float32Array(maxVertices * 3);
+  const normals = new Float32Array(maxVertices * 3);
+  const uvs = new Float32Array(maxVertices * 2);
+  let vertexCount = 0;
+
+  for (let x = 0; x < N - 1; x += step) {
+    const xNext = Math.min(N - 1, x + step);
+    const x0 = (x / N) * terrainSize;
+    const x1 = (Math.min(N, x + step) / N) * terrainSize;
+    const eastOuter = x + step >= N;
+    const u0 = x / (N - 1);
+    const u1 = Math.min(1, (x + step) / (N - 1));
+
+    for (let y = 0; y < N - 1; y += step) {
+      const yNext = Math.min(N - 1, y + step);
+      const z0 = (y / N) * terrainSize;
+      const z1 = (Math.min(N, y + step) / N) * terrainSize;
+      const southOuter = y + step >= N;
+      const v0 = y / (N - 1);
+      const v1 = Math.min(1, (y + step) / (N - 1));
+
+      const local00 = heightmap[y]?.[x] ?? null;
+      if (local00 === null) continue;
+
+      const local10 = heightmap[yNext]?.[x] ?? null;
+      const local11 = heightmap[yNext]?.[xNext] ?? null;
+      const local01 = heightmap[y]?.[xNext] ?? null;
+      if (local10 === null || local11 === null || local01 === null) continue;
+
+      const h0 = local00;
+      const h1 = southOuter
+        ? edgeValue(edges.south, x, heightmap[N - 1][x] ?? local10)
+        : local10;
+      const h3 = eastOuter
+        ? edgeValue(edges.east, y, heightmap[y][N - 1] ?? local01)
+        : local01;
+      let h2: number;
+      if (eastOuter && southOuter) {
+        h2 = edges.southeast
+          ?? edgeValue(edges.south, N - 1, edgeValue(edges.east, N - 1, heightmap[N - 1][N - 1] ?? local11));
+      } else if (eastOuter) {
+        h2 = edgeValue(edges.east, yNext, heightmap[yNext][N - 1] ?? local11);
+      } else if (southOuter) {
+        h2 = edgeValue(edges.south, xNext, heightmap[N - 1][xNext] ?? local11);
+      } else {
+        h2 = local11;
+      }
+
+      const p0: [number, number, number, number, number] = [x0, h0, z0, u0, v0];
+      const p1: [number, number, number, number, number] = [x0, h1, z1, u0, v1];
+      const p2: [number, number, number, number, number] = [x1, h2, z1, u1, v1];
+      const p3: [number, number, number, number, number] = [x1, h3, z0, u1, v0];
+
+      writeFlatTriangle(positions, normals, uvs, vertexCount, p0, p1, p2);
+      vertexCount += 3;
+      writeFlatTriangle(positions, normals, uvs, vertexCount, p0, p2, p3);
+      vertexCount += 3;
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(
+    vertexCount === maxVertices ? positions : positions.slice(0, vertexCount * 3),
+    3,
+  ));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(
+    vertexCount === maxVertices ? uvs : uvs.slice(0, vertexCount * 2),
+    2,
+  ));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(
+    vertexCount === maxVertices ? normals : normals.slice(0, vertexCount * 3),
+    3,
+  ));
+  return geometry;
+}
+
 export function buildTerrainGeometry(
   heightmap: HeightmapType,
   terrainSize: number,
@@ -111,16 +241,8 @@ export function buildTerrainGeometry(
   southeastHeightmap?: HeightmapType,
   step = 1,
 ) {
-  const positions: number[] = [];
-  const uvs: number[] = [];
   const edges = createTerrainNeighborEdges(eastHeightmap, southHeightmap, southeastHeightmap);
-  pushTopSurface(positions, uvs, heightmap, terrainSize, Math.max(1, Math.round(step)), edges);
-
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geometry.computeVertexNormals();
-  return geometry;
+  return buildTopSurfaceGeometry(heightmap, terrainSize, Math.max(1, Math.round(step)), edges);
 }
 
 function pushOrientedQuad(

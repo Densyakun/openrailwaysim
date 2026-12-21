@@ -5,6 +5,9 @@ import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import DeleteIcon from '@mui/icons-material/Delete';
 import DeselectIcon from '@mui/icons-material/Deselect';
 import EditIcon from '@mui/icons-material/Edit';
+import VisibilityIcon from '@mui/icons-material/Visibility';
+import VisibilityOffIcon from '@mui/icons-material/VisibilityOff';
+import { sceneVisibilityState } from '@/lib/client/sceneVisibility';
 import SaveIcon from '@mui/icons-material/Save';
 import { TrackModel, getPosition } from '@/lib/tracks';
 import { socket } from '../Client';
@@ -251,6 +254,11 @@ export default function TracksSubMenu() {
   const { isEditingModels, isAddingCurve, editingTrackId, tracksIsEditing, isOffsetting } = useSnapshot(tracksSubMenuState);
   const { isEditing: isEditingVerticalCurve, trackIds: verticalCurveTrackIds } = useSnapshot(verticalCurveEditState);
 
+  // Tracksメニューを開いたときは軌道3Dモデルを表示する
+  React.useEffect(() => {
+    sceneVisibilityState.showTrackModels = true;
+  }, []);
+
   return <Paper sx={{
     p: 1,
     pointerEvents: 'auto',
@@ -282,6 +290,7 @@ export default function TracksSubMenu() {
 function MainMenu() {
   const { selectedTrackIds } = useSnapshot(tracksState);
   const { showTrackTypes, showShortTracks, shortTrackThreshold } = useSnapshot(tracksSubMenuState);
+  const { showTrackModels } = useSnapshot(sceneVisibilityState);
   const [heightInput, setHeightInput] = React.useState("");
   const [shortTrackThresholdInput, setShortTrackThresholdInput] = React.useState(shortTrackThreshold.toString());
   React.useEffect(() => {
@@ -323,6 +332,13 @@ function MainMenu() {
       tracksSubMenuState.isAddingCurve = true;
     }}>
       Create new curve
+    </Button>
+    <Button
+      variant='outlined'
+      startIcon={showTrackModels ? <VisibilityOffIcon /> : <VisibilityIcon />}
+      onClick={() => { sceneVisibilityState.showTrackModels = !showTrackModels; }}
+    >
+      {showTrackModels ? '軌道3Dモデルを非表示' : '軌道3Dモデルを表示'}
     </Button>
     <Button variant='contained' disabled={selectedTrackIds.length === 0} onClick={() => {
       tracksSubMenuState.isOffsetting = true;

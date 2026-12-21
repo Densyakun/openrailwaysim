@@ -12,6 +12,10 @@ import { proxy } from 'valtio';
 import { ConstructionZone } from './construction';
 import { Tunnel } from './tunnel';
 import { Platform, WorldModel } from './platforms';
+import type { BuildingGenerationSettings } from './buildingGenerationSettings';
+import { defaultBuildingGenerationSettings } from './buildingGenerationSettings';
+import type { ProceduralGenerationConfig } from './proceduralRegistry';
+import { defaultProceduralGenerationConfig } from './proceduralRegistry';
 
 // TODO Pathの親世代のパスに対して子のパスの型推論が正しく行われないのを修正する
 // Prevent infinite recursion in types with circular references by limiting recursion depth
@@ -70,6 +74,8 @@ export type ORSAppDataType = {
   tunnels: { [key: string]: Tunnel };
   platforms: { [key: string]: Platform };
   worldModels: { [key: string]: WorldModel };
+  buildingGenerationSettings: BuildingGenerationSettings;
+  proceduralGeneration: ProceduralGenerationConfig;
 };
 
 export type SerializableORSAppDataType = {
@@ -88,6 +94,8 @@ export type SerializableORSAppDataType = {
   tunnels: { [key: string]: Tunnel };
   platforms: { [key: string]: Platform };
   worldModels: { [key: string]: WorldModel };
+  buildingGenerationSettings: BuildingGenerationSettings;
+  proceduralGeneration: ProceduralGenerationConfig;
 };
 
 export function createAppData(): ORSAppDataType {
@@ -107,6 +115,8 @@ export function createAppData(): ORSAppDataType {
     tunnels: {},
     platforms: {},
     worldModels: {},
+    buildingGenerationSettings: { ...defaultBuildingGenerationSettings },
+    proceduralGeneration: { ...defaultProceduralGenerationConfig, options: {} },
   };
 }
 

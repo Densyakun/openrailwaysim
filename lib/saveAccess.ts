@@ -25,6 +25,8 @@ const saveRootKeys = new Set([
   'tunnels',
   'platforms',
   'worldModels',
+  'buildingGenerationSettings',
+  'proceduralGeneration',
 ])
 
 const forbiddenKeys = new Set(['__proto__', 'prototype', 'constructor'])

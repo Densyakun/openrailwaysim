@@ -9,7 +9,7 @@ import { ErrorBoundary, FallbackProps, useErrorBoundary } from 'react-error-boun
 import { onClickAddingTrack } from './gui/CurveEditMenu';
 import { featureCollectionsTabPanelState } from './gui/FeatureCollectionsTabPanel';
 import { getNumberOfCurvePoints, getRotationFromTwoPoints } from "@/lib/client/tracks/index"
-import { tracksState, offsetTrackState, tracksVisibilityState } from "@/lib/client/tracks/store"
+import { tracksState, offsetTrackState } from "@/lib/client/tracks/store"
 import { useSceneVisibility } from "@/lib/client/sceneVisibility"
 import { constructionState } from '@/lib/client/construction'
 import { guiState } from '@/lib/client/gui';
@@ -18,24 +18,37 @@ import { diagramsTabPanelState } from '@/lib/client/diagrams'
 import { editTracksInDiagramState, onUpdateTrackList, getConnectedTracks } from './gui/EditTracksInDiagramPanel'
 import { verticalCurveEditState } from '@/lib/client/verticalCurveEdit'
 import { ThreeEvent, useFrame, useThree } from '@react-three/fiber'
-import { Fragment, useEffect, useRef } from 'react'
+import { Fragment, memo, useEffect, useRef, useState } from 'react'
 import { gltfState } from '@/lib/client/gltf'
 import { MessageCode, send } from '@/lib/ws'
 import { curveEditMenuState } from '@/lib/client/curveEditMenu'
 import { switchPlacementState } from '@/lib/client/switchPlacement'
 import { store } from '@/lib/game'
 import { measurePerformance } from '@/lib/client/performance'
+import { cameraControlsState } from './cameras-and-controls/CameraControls'
 import { useStoreData } from "@/lib/client/useStoreData";
 
 const TRACK_MODEL_VISIBLE_DISTANCE = 1000;
 
-function getDistanceToTrack(cameraPosition: THREE.Vector3, track: Track) {
+function getDistanceToTrack(
+  cameraPosition: THREE.Vector3,
+  track: Track,
+  targetPosition?: THREE.Vector3,
+) {
   const sampleCount = 5;
   let minimumDistanceSquared = Infinity;
 
   for (let index = 0; index <= sampleCount; index++) {
     const position = getPosition(track, track.length * index / sampleCount);
-    minimumDistanceSquared = Math.min(minimumDistanceSquared, cameraPosition.distanceToSquared(position));
+    const dx = cameraPosition.x - position.x;
+    const dz = cameraPosition.z - position.z;
+    let distanceSquared = dx * dx + dz * dz;
+    if (targetPosition) {
+      const tx = targetPosition.x - position.x;
+      const tz = targetPosition.z - position.z;
+      distanceSquared = Math.min(distanceSquared, tx * tx + tz * tz);
+    }
+    minimumDistanceSquared = Math.min(minimumDistanceSquared, distanceSquared);
   }
 
   return Math.sqrt(minimumDistanceSquared);
@@ -457,44 +470,100 @@ function PointingOnTrackMesh({ position }: { position: THREE.Vector3 }) {
 }
 
 export default function Tracks() {
-  // サーバー接続時にセーブデータを即時反映するために、分割代入でデータを参照する
+  // サーバ�E接続時にセーブデータを即時反映するために、�E割代入でチE�Eタを参照する
   const tracks = useStoreData("tracks");
+  const switches = useStoreData("switches");
   const { selectedTab } = useSnapshot(guiState);
   const { tracksIsEditing } = useSnapshot(tracksSubMenuState);
-  const { camera } = useThree();
-  const lastDistanceCheck = useRef(0);
-  const lastCullCameraPosition = useRef<THREE.Vector3 | null>(null);
+  const { showTrackModels } = useSceneVisibility();
+  const [cullState, setCullState] = useState<{
+    initialized: boolean;
+    nearTrackIds: { [trackId: string]: true };
+  }>({ initialized: false, nearTrackIds: {} });
+  const cullInitializedRef = useRef(false);
+  const cullNearTrackIdsRef = useRef<{ [trackId: string]: true }>({});
+  const {
+    hoveredTracks,
+    pointingOnTrack,
+    selectedTrackIds,
+  } = useSnapshot(tracksState);
 
-  // カメラから遠い軌道の3Dモデルを非表示にする
+  const hoveredTrackId = hoveredTracks.length === 1 ? hoveredTracks[0] : undefined;
+  const hoveredTrack = hoveredTrackId ? tracks[hoveredTrackId] as Track | undefined : undefined;
+  const hoverConnectedTrackIds = new Set<string>();
+  if (hoveredTrack) {
+    const addConnection = (trackOrSwitchId: string | undefined, isTrack: boolean | undefined) => {
+      if (!trackOrSwitchId) return;
+      if (isTrack) {
+        hoverConnectedTrackIds.add(trackOrSwitchId);
+      } else {
+        const trackSwitch = switches[trackOrSwitchId];
+        trackSwitch?.connectedTrackIds.forEach(id => hoverConnectedTrackIds.add(id));
+      }
+    };
+    addConnection(
+      hoveredTrack.idOfTrackOrSwitchConnectedFromStart,
+      hoveredTrack.connectedFromStartIsTrack,
+    );
+    addConnection(
+      hoveredTrack.idOfTrackOrSwitchConnectedFromEnd,
+      hoveredTrack.connectedFromEndIsTrack,
+    );
+  }
+  const { camera } = useThree();
+  const lastDistanceCheck = useRef(-Infinity);
+  const lastCullPositions = useRef<{ camera: THREE.Vector3; target: THREE.Vector3 } | null>(null);
+  const tabMode = selectedTab === "tracks"
+    || selectedTab === "switches"
+    || selectedTab === "trains"
+    || selectedTab === "diagrams"
+    ? selectedTab
+    : "other";
+
+  // カメラから遠ぁE��道の3DモチE��を非表示にする
   useFrame(({ clock }) => {
-    if (clock.elapsedTime - lastDistanceCheck.current < 1) return;
+    if (clock.elapsedTime - lastDistanceCheck.current < 0.5) return;
     lastDistanceCheck.current = clock.elapsedTime;
 
-    const previousPosition = lastCullCameraPosition.current;
+    const focus = cameraControlsState.target;
+    const previousPositions = lastCullPositions.current;
     if (
-      tracksVisibilityState.initialized
-      && previousPosition
-      && camera.position.distanceToSquared(previousPosition) < 400
+      cullInitializedRef.current
+      && previousPositions
+      && Math.hypot(
+        camera.position.x - previousPositions.camera.x,
+        camera.position.z - previousPositions.camera.z,
+      ) < 10
+      && Math.hypot(
+        focus.x - previousPositions.target.x,
+        focus.z - previousPositions.target.z,
+      ) < 10
     ) return;
-    lastCullCameraPosition.current = camera.position.clone();
+    lastCullPositions.current = {
+      camera: new THREE.Vector3(camera.position.x, 0, camera.position.z),
+      target: new THREE.Vector3(focus.x, 0, focus.z),
+    };
 
     measurePerformance("Track culling", () => {
-      const nearTrackIds = tracksVisibilityState.nearTrackIds;
       const nextNearTrackIds: { [trackId: string]: true } = {};
+      const trackIds = Object.keys(store.data.tracks);
 
-      Object.keys(store.data.tracks).forEach(trackId => {
-        if (getDistanceToTrack(camera.position, store.data.tracks[trackId]) <= TRACK_MODEL_VISIBLE_DISTANCE)
+      for (const trackId of trackIds) {
+        if (getDistanceToTrack(camera.position, store.data.tracks[trackId], focus) <= TRACK_MODEL_VISIBLE_DISTANCE)
           nextNearTrackIds[trackId] = true;
-      });
+      }
 
-      Object.keys(nearTrackIds).forEach(trackId => {
-        if (!nextNearTrackIds[trackId]) delete nearTrackIds[trackId];
-      });
-      Object.keys(nextNearTrackIds).forEach(trackId => {
-        if (!nearTrackIds[trackId]) nearTrackIds[trackId] = true;
-      });
+      const previousNearTrackIds = cullNearTrackIdsRef.current;
+      const previousKeys = Object.keys(previousNearTrackIds);
+      const nextKeys = Object.keys(nextNearTrackIds);
+      const changed = !cullInitializedRef.current
+        || previousKeys.length !== nextKeys.length
+        || nextKeys.some(trackId => !previousNearTrackIds[trackId]);
 
-      tracksVisibilityState.initialized = true;
+      cullInitializedRef.current = true;
+      cullNearTrackIdsRef.current = nextNearTrackIds;
+      if (changed)
+        setCullState({ initialized: true, nearTrackIds: nextNearTrackIds });
     });
   });
 
@@ -504,7 +573,18 @@ export default function Tracks() {
 
       return selectedTab === "switches"
         ? <TracksOnSwitchMode key={trackId} track={track as Track} trackId={trackId} />
-        : <TracksOnTrackMode key={trackId} track={track as Track} trackId={trackId} />;
+        : <TracksOnTrackMode
+          key={trackId}
+          track={track as Track}
+          trackId={trackId}
+          tabMode={tabMode}
+          isTrackModelVisible={showTrackModels && cullState.initialized && cullState.nearTrackIds[trackId] === true}
+          isHoveredTrack={hoveredTracks.includes(trackId)}
+          isPointingTrack={pointingOnTrack?.trackId === trackId}
+          isSelectedTrack={selectedTrackIds.includes(trackId)}
+          hasSelectedTracks={selectedTrackIds.length > 0}
+          isHoverConnectedTrack={hoverConnectedTrackIds.has(trackId)}
+        />;
     })}
     <AddingTracks />
     <OffsetTrackPreview />
@@ -514,8 +594,28 @@ export default function Tracks() {
   </>;
 }
 
-function TracksOnTrackMode({ track, trackId }: { track: Track, trackId: string }) {
-  const { selectedTab } = useSnapshot(guiState);
+const TracksOnTrackMode = memo(function TracksOnTrackMode({
+  track,
+  trackId,
+  tabMode,
+  isTrackModelVisible,
+  isHoveredTrack,
+  isPointingTrack,
+  isSelectedTrack,
+  hasSelectedTracks,
+  isHoverConnectedTrack,
+}: {
+  track: Track;
+  trackId: string;
+  tabMode: string;
+  isTrackModelVisible: boolean;
+  isHoveredTrack: boolean;
+  isPointingTrack: boolean;
+  isSelectedTrack: boolean;
+  hasSelectedTracks: boolean;
+  isHoverConnectedTrack: boolean;
+}) {
+  const selectedTab = tabMode;
   const { editingTrainFormatId, isAddingTrainFormat, isAddingTrain, pointOnTrack: pointOnTrackOfTrainsTab } = useSnapshot(trainsTabPanelState);
   const { editingSectionsInDiagramId, selectingDiagramSectionIndex, sections, selectingRouteIndex, tracksIsEditing: diagramTracksIsEditing } = useSnapshot(diagramsTabPanelState);
   const { editingTrackId, beginCant, endCant, tracksIsEditing, editingTrackIds, isOffsetting } = useSnapshot(tracksSubMenuState);
@@ -523,9 +623,6 @@ function TracksOnTrackMode({ track, trackId }: { track: Track, trackId: string }
   const { gradientPoints, trackIds: verticalCurveTrackIds, isEditing: isEditingVerticalCurve } = useSnapshot(verticalCurveEditState, { sync: true });
   const switches = useStoreData("switches");
   const { isPlacing: isSwitchPlacing } = useSnapshot(switchPlacementState);
-  const { nearTrackIds, initialized } = useSnapshot(tracksVisibilityState);
-  const { showTrackModels } = useSceneVisibility();
-  const isTrackModelVisible = showTrackModels && (!initialized || nearTrackIds[trackId] === true);
 
   track = { ...track };
   if (editingTrackId) {
@@ -579,17 +676,15 @@ function TracksOnTrackMode({ track, trackId }: { track: Track, trackId: string }
     }
   }
 
-  const { length, trackModels } = track;
-  const { lengthOfPoints, previewGradients } = getLengthOfPoints(track, false, trackId, gradientPoints, verticalCurveTrackIds, isEditingVerticalCurve, editingTrackIds);
-  const points = lengthOfPoints.map(length => getPosition(track, length, previewGradients));
+  const color = useTrackColorOnTrackMode(trackId, selectedTab, {
+    isHoveredTrack,
+    isPointingTrack,
+    isSelectedTrack,
+    hasSelectedTracks,
+    isHoverConnectedTrack,
+  });
 
-  let cantList: number[] = [];
-  for (let i = 1; i < lengthOfPoints.length; i++)
-    cantList.push(getCant(track, (i - 0.5) * length / (lengthOfPoints.length - 1)));
-
-  const color = useTrackColorOnTrackMode(trackId);
-
-  // イベントの条件
+  // イベント�E条件
   const T = selectedTab === "trains" // 名前変更
     && (isAddingTrainFormat || editingTrainFormatId || isAddingTrain)
     && !pointOnTrackOfTrainsTab;
@@ -612,6 +707,24 @@ function TracksOnTrackMode({ track, trackId }: { track: Track, trackId: string }
     || tunnelEditing;
   let isHoverable = isSelectable;
   let isPointableOnTrack = T || (selectedTab === "switches" && isSwitchPlacing);
+
+  // 表示も編集操作も不要な軌道は座標・カント計算を省く
+  const needsGeometry = isTrackModelVisible || eventIsEnable;
+  const { length, trackModels } = track;
+  const geometryData = needsGeometry
+    ? getLengthOfPoints(track, false, trackId, gradientPoints, verticalCurveTrackIds, isEditingVerticalCurve, editingTrackIds)
+    : undefined;
+  const lengthOfPoints = geometryData?.lengthOfPoints ?? [];
+  const previewGradients = geometryData?.previewGradients;
+  const points = needsGeometry
+    ? lengthOfPoints.map(length => getPosition(track, length, previewGradients))
+    : [];
+
+  const cantList: number[] = [];
+  if (needsGeometry) {
+    for (let i = 1; i < lengthOfPoints.length; i++)
+      cantList.push(getCant(track, (i - 0.5) * length / (lengthOfPoints.length - 1)));
+  }
 
   if (tracksIsEditing) {
     if (!editingTrackIds.length) {
@@ -881,7 +994,7 @@ function TracksOnTrackMode({ track, trackId }: { track: Track, trackId: string }
       }}
     />}
   </>;
-}
+});
 
 function TracksOnSwitchMode({ track, trackId }: { track: Track, trackId: string }) {
   const { gradientPoints, trackIds: verticalCurveTrackIds, isEditing: isEditingVerticalCurve } = useSnapshot(verticalCurveEditState, { sync: true });
@@ -1133,14 +1246,28 @@ function getTrackTypeColor(track: Track): string | undefined {
   return "#ff0"; // 直線は黄
 }
 
-function useTrackColorOnTrackMode(trackId: string) {
+function useTrackColorOnTrackMode(
+  trackId: string,
+  selectedTab: string,
+  hoverState: {
+    isHoveredTrack: boolean;
+    isPointingTrack: boolean;
+    isSelectedTrack: boolean;
+    hasSelectedTracks: boolean;
+    isHoverConnectedTrack: boolean;
+  },
+) {
+  const {
+    isHoveredTrack,
+    isPointingTrack,
+    isSelectedTrack,
+    hasSelectedTracks,
+    isHoverConnectedTrack,
+  } = hoverState;
   const { isAddingCurve, isEditingModels, tracksIsEditing, editingTrackIds, isOffsetting, showTrackTypes, showShortTracks, shortTrackThreshold } = useSnapshot(tracksSubMenuState);
-  const { selectedTab } = useSnapshot(guiState);
-  const { hoveredTracks, selectedTrackIds, pointingOnTrack } = useSnapshot(tracksState);
   const { sections, selectingDiagramSectionIndex, selectingRouteIndex, tracksIsEditing: diagramTracksIsEditing } = useSnapshot(diagramsTabPanelState);
   const { focusedNextTrackIndex, nextTrackIds } = useSnapshot(editTracksInDiagramState);
   const tracks = useStoreData("tracks");
-  const switches = useStoreData("switches");
   const { isPlacing: isSwitchPlacing, mainTrackId } = useSnapshot(switchPlacementState);
   const { isEditingZone: constructionEditing, selectedZoneId: constructionEditingZoneId, isEditingTunnel: tunnelEditing, selectedTunnelId: tunnelEditingId } = useSnapshot(constructionState);
   const constructionZones = useStoreData("constructionZones");
@@ -1152,10 +1279,7 @@ function useTrackColorOnTrackMode(trackId: string) {
   if (constructionEditing) {
     const editingZone = constructionEditingZoneId ? constructionZones[constructionEditingZoneId] : undefined;
     if (editingZone && trackId === editingZone.trackId) return "#0ff";
-    if (
-      0 <= hoveredTracks.findIndex(value => value === trackId)
-      || pointingOnTrack?.trackId === trackId
-    )
+    if (isHoveredTrack || isPointingTrack)
       return "#ff0";
     return undefined;
   }
@@ -1164,10 +1288,7 @@ function useTrackColorOnTrackMode(trackId: string) {
   if (tunnelEditing) {
     const editingTunnel = tunnelEditingId ? tunnels[tunnelEditingId] : undefined;
     if (editingTunnel && trackId === editingTunnel.trackId) return "#f90";
-    if (
-      0 <= hoveredTracks.findIndex(value => value === trackId)
-      || pointingOnTrack?.trackId === trackId
-    )
+    if (isHoveredTrack || isPointingTrack)
       return "#ff0";
     return undefined;
   }
@@ -1175,10 +1296,7 @@ function useTrackColorOnTrackMode(trackId: string) {
   // 分岐器敷設モード
   if (selectedTab === "switches" && isSwitchPlacing) {
     if (trackId === mainTrackId) return "#f00";
-    if (
-      0 <= hoveredTracks.findIndex(value => value === trackId)
-      || pointingOnTrack?.trackId === trackId
-    )
+    if (isHoveredTrack || isPointingTrack)
       return "#ff0";
     return;
   }
@@ -1195,10 +1313,7 @@ function useTrackColorOnTrackMode(trackId: string) {
     }
   }
 
-  if (
-    0 <= hoveredTracks.findIndex(value => value === trackId)
-    || pointingOnTrack?.trackId === trackId
-  )
+  if (isHoveredTrack || isPointingTrack)
     return "#ff0";
 
   if (selectedTab === "tracks") {
@@ -1206,32 +1321,12 @@ function useTrackColorOnTrackMode(trackId: string) {
 
     if (tracksIsEditing) return;
 
-    if (0 <= selectedTrackIds.findIndex(value => value === trackId)) return "#f00";
+    if (isSelectedTrack) return "#f00";
 
-    if (hoveredTracks.length === 1) {
-      const hoveredTrack = tracks[hoveredTracks[0]];
+    if (isHoverConnectedTrack) return "#00f";
 
-      if (hoveredTrack.idOfTrackOrSwitchConnectedFromStart) {
-        if (hoveredTrack.connectedFromStartIsTrack) {
-          if (trackId === hoveredTrack.idOfTrackOrSwitchConnectedFromStart) return "#00f";
-        } else {
-          const trackSwitch = switches[hoveredTrack.idOfTrackOrSwitchConnectedFromStart];
-          if (trackSwitch.connectedTrackIds.includes(trackId)) return "#00f";
-        }
-      }
-
-      if (hoveredTrack.idOfTrackOrSwitchConnectedFromEnd) {
-        if (hoveredTrack.connectedFromEndIsTrack) {
-          if (trackId === hoveredTrack.idOfTrackOrSwitchConnectedFromEnd) return "#00f";
-        } else {
-          const trackSwitch = switches[hoveredTrack.idOfTrackOrSwitchConnectedFromEnd];
-          if (trackSwitch.connectedTrackIds.includes(trackId)) return "#00f";
-        }
-      }
-    }
-
-    // 軌道タイプ別の色付け（非選択・非編集時のみ）
-    if (showTrackTypes && !tracksIsEditing && !isOffsetting && selectedTrackIds.length === 0) {
+    // 軌道タイプ別の色付け�E�非選択�E非編雁E��のみ�E�E
+    if (showTrackTypes && !tracksIsEditing && !isOffsetting && !hasSelectedTracks) {
       const track = tracks[trackId];
       if (track) {
         return getTrackTypeColor(track as unknown as Track);

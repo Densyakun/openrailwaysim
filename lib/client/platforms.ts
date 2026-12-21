@@ -1,4 +1,4 @@
-// プラットフォームのクライアント状態
+// プラットホームのクライアント状態
 import { proxy } from 'valtio';
 
 export const platformsState = proxy<{

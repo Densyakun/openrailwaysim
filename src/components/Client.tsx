@@ -14,6 +14,7 @@ import { mergeVisibleFeatureCollectionIds } from "@/lib/client/featureCollection
 import { beginSaveLoad, finishSaveLoad, finishSaveLoadAfter, updateSaveLoad } from "@/lib/client/saveLoading"
 import { importTerrainCsgCache } from "@/lib/terrainCsgCache"
 import { measurePerformance } from "@/lib/client/performance"
+import { proceduralJobState } from "@/lib/client/procedural"
 import {
   handleTerrainCsgServerResult,
   setTerrainCsgServerSender,
@@ -208,6 +209,30 @@ const onMessage: OnMessageInClient = (code, value, ws) => {
       handleTerrainCsgServerResult(value as Parameters<typeof handleTerrainCsgServerResult>[0]);
       messageEmitter.isInvalidMessage = false
       break;
+    case MessageCode.FROM_SERVER_PROCEDURAL_JOB_STATE: {
+      const state = value as {
+        id: number;
+        procedure: string;
+        status: "idle" | "running" | "completed" | "failed";
+        message: string;
+        logs: string[];
+        startedAt?: number;
+        finishedAt?: number;
+        error?: string;
+        options?: { line?: string; refreshOsm?: boolean };
+      };
+      proceduralJobState.id = state.id;
+      proceduralJobState.procedure = state.procedure;
+      proceduralJobState.status = state.status;
+      proceduralJobState.message = state.message;
+      proceduralJobState.logs = [...(state.logs ?? [])];
+      proceduralJobState.startedAt = state.startedAt;
+      proceduralJobState.finishedAt = state.finishedAt;
+      proceduralJobState.error = state.error;
+      proceduralJobState.options = state.options ? { ...state.options } : undefined;
+      messageEmitter.isInvalidMessage = false;
+      break;
+    }
     default:
       break;
   }

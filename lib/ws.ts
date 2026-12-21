@@ -1,5 +1,6 @@
 import { Path, PathValue, SerializableORSAppDataType } from "./game";
 import type { TerrainCsgCacheEntry, TerrainCsgCacheSaveData } from "./terrainCsgCache";
+import type { GenerateSaveDataProcedureOptions, ProceduralJobState } from "./proceduralRegistry";
 
 // 型推論のために、サーバーで使用するwsライブラリのWebSocketと、クライアントで使用するWebSocketに共通する型を定義する
 type SendableCommonSocket = {
@@ -37,6 +38,8 @@ export enum MessageCode {
   FROM_SERVER_CURRENT_SAVE_URL,
   FROM_CLIENT_TERRAIN_CSG_REQUEST,
   FROM_SERVER_TERRAIN_CSG_RESULT,
+  FROM_CLIENT_PROCEDURAL_JOB_REQUEST,
+  FROM_SERVER_PROCEDURAL_JOB_STATE,
 }
 
 // TODO 値に型パラメータを使えないため、直接MessageValueMapを参照する場合に、型推論が詳細に行われないのを修正する
@@ -90,6 +93,11 @@ export type MessageValueMap = {
     skipped?: boolean;
     error?: string;
   };
+  [MessageCode.FROM_CLIENT_PROCEDURAL_JOB_REQUEST]: {
+    procedure: string;
+    options?: GenerateSaveDataProcedureOptions;
+  };
+  [MessageCode.FROM_SERVER_PROCEDURAL_JOB_STATE]: ProceduralJobState;
 };
 
 // valueの子の型パラメータを使って型推論を行う場合のメッセージコードのオーバーロード

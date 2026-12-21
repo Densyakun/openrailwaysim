@@ -1,10 +1,14 @@
-// プラットフォーム（ホーム）の3Dレンダリング
+// プラットホーム（ホーム）の3Dレンダリング
 import { useMemo } from 'react';
 import * as THREE from 'three';
 import { Billboard, ScreenSizer, Text } from '@react-three/drei';
 import { useSnapshot } from 'valtio';
 import { store } from '@/lib/game';
 import { Platform, createPlatformMesh, getPlatformBoundaryPoints } from '@/lib/platforms';
+import { getPosition, Track, TransitionCurve } from '@/lib/tracks';
+import { useDistanceCulling } from './useDistanceCulling';
+
+const PLATFORM_VISIBLE_DISTANCE = 1500;
 import { platformsState } from '@/lib/client/platforms';
 import { guiState } from '@/lib/client/gui';
 import { useSceneVisibility } from '@/lib/client/sceneVisibility';
@@ -111,21 +115,51 @@ function PlatformLabel({ platformId }: { platformId: string }) {
 
 export default function Platforms() {
   const platforms = useStoreData("platforms");
+  const tracks = useStoreData("tracks");
   const { selectedTab } = useSnapshot(guiState);
+  const { selectedPlatformId } = useSnapshot(platformsState);
   const { showPlatforms } = useSceneVisibility();
   const showEditingLines = selectedTab === "platforms";
+
+  const platformPositions = useMemo(() => {
+    const positions: { [id: string]: THREE.Vector3 | null } = {};
+    Object.values(platforms).forEach(platform => {
+      const trackId = platform.trackIds?.[0] ?? platform.boundaryVertices?.[0]?.trackId;
+      const track = trackId ? tracks[trackId] as Track | TransitionCurve | undefined : undefined;
+      if (!track) {
+        positions[platform.id] = null;
+        return;
+      }
+      const length = platform.trackIds?.length
+        ? (platform.startLength + platform.endLength) / 2
+        : (platform.boundaryVertices?.[0]?.lengthRatio ?? 0.5) * track.length;
+      positions[platform.id] = getPosition(
+        track,
+        Math.max(0, Math.min(track.length, length)),
+      );
+    });
+    return positions;
+  }, [platforms, tracks]);
+
+  const visiblePlatformIds = useDistanceCulling(platformPositions, PLATFORM_VISIBLE_DISTANCE);
+  const platformIds = useMemo(
+    () => Object.keys(platforms).filter(id =>
+      visiblePlatformIds.has(id) || id === selectedPlatformId
+    ),
+    [platforms, selectedPlatformId, visiblePlatformIds],
+  );
 
   if (!showPlatforms) return null;
 
   return (
     <group>
-      {Object.keys(platforms).map(platformId => (
+      {platformIds.map(platformId => (
         <PlatformMesh key={platformId} platformId={platformId} />
       ))}
-      {showEditingLines && Object.keys(platforms).map(platformId => (
+      {showEditingLines && platformIds.map(platformId => (
         <PlatformBoundaryLine key={`boundary-${platformId}`} platformId={platformId} />
       ))}
-      {showEditingLines && Object.keys(platforms).map(platformId => (
+      {showEditingLines && platformIds.map(platformId => (
         <PlatformLabel key={`label-${platformId}`} platformId={platformId} />
       ))}
     </group>

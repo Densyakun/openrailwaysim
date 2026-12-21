@@ -6,14 +6,28 @@ import ArrowBackIcon from '@mui/icons-material/ArrowBack'
 import ApartmentIcon from '@mui/icons-material/Apartment'
 import RestartAltIcon from '@mui/icons-material/RestartAlt'
 import { useSnapshot } from 'valtio'
-import { buildingGenerationSettings } from '@/lib/client/buildings'
 import { sceneVisibilityState } from '@/lib/client/sceneVisibility'
 import { buildingFloorHeight } from '@/lib/buildings'
+import {
+  defaultBuildingGenerationSettings,
+  normalizeBuildingGenerationSettings,
+  type BuildingGenerationSettings,
+} from '@/lib/buildingGenerationSettings'
 import { featureCollectionsTabPanelState } from './FeatureCollectionsTabPanel'
+import { store } from '@/lib/game'
+import { useStoreData } from '@/lib/client/useStoreData'
+import { socket } from '../Client'
+import { MessageCode, send } from '@/lib/ws'
 
-const defaultFollowTerrain = true
-const defaultFoundationDepth = 2
-const defaultSeed = 1
+function updateBuildingGenerationSettings(patch: Partial<BuildingGenerationSettings>) {
+  const next = normalizeBuildingGenerationSettings({
+    ...store.data.buildingGenerationSettings,
+    ...patch,
+  });
+  store.data.buildingGenerationSettings = next;
+  if (socket && socket.readyState === WebSocket.OPEN)
+    send(socket, MessageCode.FROM_CLIENT_SET_PROP, [["buildingGenerationSettings"], next]);
+}
 
 function NumberSettingField({
   label,
@@ -93,7 +107,7 @@ export default function BuildingSettingsPanel() {
   const { showBuildings } = useSnapshot(sceneVisibilityState);
   const {
     followTerrain, foundationDepth, floorHeight, seed, variation,
-  } = useSnapshot(buildingGenerationSettings);
+  } = useStoreData("buildingGenerationSettings");
 
   return <Paper sx={{
     p: 1.5,
@@ -133,7 +147,7 @@ export default function BuildingSettingsPanel() {
       <Typography variant="subtitle2" fontWeight="bold">地形</Typography>
       <FormControlLabel
         control={<Switch checked={followTerrain} onChange={event => {
-          buildingGenerationSettings.followTerrain = event.target.checked;
+          updateBuildingGenerationSettings({ followTerrain: event.target.checked });
         }} />}
         label="地形の高さに合わせる"
       />
@@ -145,7 +159,7 @@ export default function BuildingSettingsPanel() {
         value={foundationDepth}
         min={0}
         max={20}
-        onChange={value => { buildingGenerationSettings.foundationDepth = value }}
+        onChange={value => { updateBuildingGenerationSettings({ foundationDepth: value }) }}
         helperText="傾斜地で建物の下に隙間ができないようにする深さです。"
       />
 
@@ -157,12 +171,12 @@ export default function BuildingSettingsPanel() {
         value={floorHeight}
         min={2}
         max={10}
-        onChange={value => { buildingGenerationSettings.floorHeight = value }}
+        onChange={value => { updateBuildingGenerationSettings({ floorHeight: value }) }}
         helperText="building:levels から高さを計算するときに使います。"
       />
       <FormControlLabel
         control={<Switch checked={variation} onChange={event => {
-          buildingGenerationSettings.variation = event.target.checked;
+          updateBuildingGenerationSettings({ variation: event.target.checked });
         }} />}
         label="建物のバリエーションを使う"
       />
@@ -175,18 +189,17 @@ export default function BuildingSettingsPanel() {
         min={0}
         max={999_999_999}
         integer
-        onChange={value => { buildingGenerationSettings.seed = value }}
+        onChange={value => { updateBuildingGenerationSettings({ seed: value }) }}
         helperText="同じシードと建物 @id からは常に同じ外観が生成されます。"
       />
 
       <Divider />
 
       <Button variant="outlined" startIcon={<RestartAltIcon />} onClick={() => {
-        buildingGenerationSettings.followTerrain = defaultFollowTerrain;
-        buildingGenerationSettings.foundationDepth = defaultFoundationDepth;
-        buildingGenerationSettings.floorHeight = buildingFloorHeight;
-        buildingGenerationSettings.seed = defaultSeed;
-        buildingGenerationSettings.variation = true;
+        updateBuildingGenerationSettings({
+          ...defaultBuildingGenerationSettings,
+          floorHeight: buildingFloorHeight,
+        });
       }}>
         設定をリセット
       </Button>

@@ -86,9 +86,13 @@ export default function SunAndSky() {
         ref={directionalLightRef}
         castShadow
       />
+      {lightingIsForEditing(selectedTab) && (
+        // Orthographic投影ではCubeTextureの背景が小さなキューブとして描画されるため、単色背景にする
+        <color attach="background" args={["#808080"]} />
+      )}
       <FollowCamera>
         {lightingIsForEditing(selectedTab)
-          ? <Environment background={true} />
+          ? <Environment background={false} />
           : <Sky
             distance={skyDistanceHalf * 2}
             sunPosition={sunSkyPosition}

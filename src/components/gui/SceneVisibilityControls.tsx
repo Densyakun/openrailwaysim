@@ -60,7 +60,7 @@ export default function SceneVisibilityControls({
           checked={showPlatforms}
           onChange={event => { sceneVisibilityState.showPlatforms = event.target.checked; }}
         />}
-        label={<Typography variant="body2">プラットフォーム</Typography>}
+        label={<Typography variant="body2">プラットホーム</Typography>}
       />
       <FormControlLabel
         control={<Checkbox

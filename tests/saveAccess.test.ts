@@ -6,6 +6,8 @@ describe('save data path', () => {
     expect(parseSaveDataPath(['featureCollections', 'osm-railway', 'value', 'features', 0]))
       .toEqual(['featureCollections', 'osm-railway', 'value', 'features', 0])
     expect(parseSaveDataPath(['nowDate'])).toEqual(['nowDate'])
+    expect(parseSaveDataPath(['buildingGenerationSettings', 'seed']))
+      .toEqual(['buildingGenerationSettings', 'seed'])
   })
 
   it('rejects prototype pollution paths', () => {

@@ -1,4 +1,4 @@
-// プラットフォーム（ホーム）編集GUI
+// プラットホーム（ホーム）編集GUI
 import React, { useState, useRef } from 'react';
 import { useSnapshot } from 'valtio';
 import {
@@ -112,7 +112,7 @@ function PlatformEditor({ platform, onSave, onCancel }: {
   return (
     <Paper sx={{ p: 2, pointerEvents: 'auto', width: 'min(320px,90vw)', maxWidth: 'min(320px,90vw)', bgcolor: 'rgba(0,0,0,0.85)', color: 'white', maxHeight: 'calc(100dvh - 140px)', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box' }}>
       <Typography variant="subtitle1" fontWeight="bold" gutterBottom>
-        プラットフォーム編集
+        プラットホーム編集
       </Typography>
       <Stack spacing={1.5}>
         <TextField
@@ -632,7 +632,7 @@ export default function PlatformsTabPanel() {
     const id = uuidv4();
     const newPlatform: Platform = {
       id,
-      name: `プラットフォーム ${Object.keys(platforms).length + 1}`,
+      name: `プラットホーム ${Object.keys(platforms).length + 1}`,
       startLength: 0,
       endLength: 50,
       offset: 3,
@@ -693,7 +693,7 @@ export default function PlatformsTabPanel() {
   const handleExportGLTF = async () => {
     const platformList = Object.values(platforms) as unknown as Platform[];
     if (platformList.length === 0) {
-      alert('エクスポートするプラットフォームがありません');
+      alert('エクスポートするプラットホームがありません');
       return;
     }
 
@@ -759,7 +759,7 @@ export default function PlatformsTabPanel() {
               startIcon={<PlatformIcon />}
               onClick={() => setActiveTab('platforms')}
             >
-              プラットフォーム ({Object.keys(platforms).length})
+              プラットホーム ({Object.keys(platforms).length})
             </Button>
             <Button
               variant={activeTab === 'worldModels' ? 'contained' : 'outlined'}
@@ -774,7 +774,7 @@ export default function PlatformsTabPanel() {
           {activeTab === 'platforms' ? (
             <>
               <Button variant="contained" size="small" startIcon={<AddIcon />} onClick={handleAddPlatform} fullWidth sx={{ mb: 1 }}>
-                新規プラットフォーム
+                新規プラットホーム
               </Button>
               <Button variant="outlined" size="small" startIcon={<DownloadIcon />} onClick={handleExportGLTF} fullWidth sx={{ mb: 1 }}>
                 GLTFエクスポート

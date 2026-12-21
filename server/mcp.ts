@@ -306,12 +306,69 @@ const tools: ToolDefinition[] = [
   },
   {
     name: 'ors_delete_save_value',
-    description: 'Delete a value from the current save data by path, then apply it to the ORS store. This does not write the save file until ors_save is called.',
+    description: 'Delete a value in the current save data by path, then apply it to the ORS store. This does not write the save file until ors_save is called.',
     inputSchema: {
       type: 'object',
       properties: { path: pathSchema },
       required: ['path'],
     },
+  },
+  {
+    name: 'ors_get_building_generation_settings',
+    description: 'Get procedural building generation settings from the current save data.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'ors_set_building_generation_settings',
+    description: 'Update procedural building generation settings (followTerrain, foundationDepth, floorHeight, seed, variation). Changes are synced to connected clients and saved with ors_save.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        followTerrain: { type: 'boolean' },
+        foundationDepth: { type: 'number', description: '0-20' },
+        floorHeight: { type: 'number', description: '2-10' },
+        seed: { type: 'number', description: '0-999999999 integer' },
+        variation: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'ors_get_procedural_generation_settings',
+    description: 'Get the current save data procedural generation settings (OSM relation target, bbox, track/terrain/building generation settings).',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'ors_set_procedural_generation_settings',
+    description: 'Manually replace the proceduralGeneration settings in the current save data. Requires admin authentication. Changes are synced to clients and saved with ors_save.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        config: { type: 'object', description: 'proceduralGeneration object: { procedure, options, target: { type: "osm-relation", relationIds: number[], bbox: [south, west, north, east] }, settings: { tracks, terrain, buildings } }' },
+      },
+      required: ['config'],
+    },
+  },
+  {
+    name: 'ors_list_procedures',
+    description: 'List available procedural data generation procedures and their current status.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'ors_run_procedure',
+    description: 'Run a procedural data generation procedure asynchronously. Use ors_get_procedure_status to poll. Requires admin authentication.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        procedure: { type: 'string', description: 'Procedure ID, e.g. generate-save-data' },
+        options: { type: 'object', description: 'Procedure options. For generate-save-data: { refreshOsm?: boolean }. The target line/range comes from the current save data.' },
+      },
+      required: ['procedure'],
+    },
+  },
+  {
+    name: 'ors_get_procedure_status',
+    description: 'Get the current procedural data generation job status and recent logs.',
+    inputSchema: { type: 'object', properties: {} },
   },
 ]
 
@@ -341,6 +398,27 @@ async function callTool(name: string, rawArguments: unknown) {
       return ors.request('setValue', { path: args.path, value: args.value });
     case 'ors_delete_save_value':
       return ors.request('deleteValue', { path: args.path });
+    case 'ors_get_building_generation_settings':
+      return ors.request('getBuildingGenerationSettings');
+    case 'ors_set_building_generation_settings': {
+      const settings = getObject(args.settings ?? args);
+      return ors.request('setBuildingGenerationSettings', { settings });
+    }
+    case 'ors_get_procedural_generation_settings':
+      return ors.request('getProceduralGenerationConfig');
+    case 'ors_set_procedural_generation_settings':
+      return ors.request('setProceduralGenerationConfig', {
+        config: getObject(args.config ?? args),
+      });
+    case 'ors_list_procedures':
+      return ors.request('listProcedures');
+    case 'ors_run_procedure':
+      return ors.request('runProcedure', {
+        procedure: String(args.procedure ?? ''),
+        options: getObject(args.options),
+      });
+    case 'ors_get_procedure_status':
+      return ors.request('getProcedureStatus');
     default:
       throw new Error(`unknown tool: ${name}`);
   }

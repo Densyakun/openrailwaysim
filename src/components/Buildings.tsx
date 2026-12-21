@@ -1,15 +1,15 @@
 ﻿import * as THREE from 'three'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Feature, Position } from 'geojson'
 import { useFrame, useThree } from '@react-three/fiber'
-import { useSnapshot } from 'valtio'
+
 import { store } from '@/lib/game'
-import { buildingGenerationSettings } from '@/lib/client/buildings'
+import { useStoreData } from '@/lib/client/useStoreData'
 import { BuildingSourceEntry, buildBuildingGeometryData } from '@/lib/buildings'
 import { useSceneVisibility } from '@/lib/client/sceneVisibility'
 import { getBuildingMaterials } from './buildingTextures'
 import { measurePerformance } from '@/lib/client/performance'
-import { useStoreData } from "@/lib/client/useStoreData";
+import { cameraControlsState } from './cameras-and-controls/CameraControls'
 
 const BUILDING_VISIBLE_DISTANCE = 1500;
 const BUILDING_CELL_SIZE = 500;
@@ -100,13 +100,13 @@ function createGeometry(
 
 /**
  * 蟒ｺ迚ｩ Polygon 縺九ｉ逕滓・縺励◆螢√・螻区ｹ繝ｻ蝓ｺ遉弱Γ繝・す繝･縲・ * 蟒ｺ迚ｩ縺斐→縺ｫ繧ｪ繝悶ず繧ｧ繧ｯ繝医ｒ菴懊ｉ縺壹∫ｨｮ鬘槭＃縺ｨ縺ｫ 1 縺､縺ｮ繝｡繝・す繝･縺ｸ邨仙粋縺励※縺・ｋ縲・ */
-export function BuildingMeshes({ entries }: { entries: BuildingSourceEntry[] }) {
+export const BuildingMeshes = memo(function BuildingMeshes({ entries }: { entries: BuildingSourceEntry[] }) {
   const originCoordinate = useStoreData("originCoordinate");
   const terrains = useStoreData("terrains");
   const invalidate = useThree(state => state.invalidate);
   const {
     followTerrain, foundationDepth, floorHeight, seed, variation,
-  } = useSnapshot(buildingGenerationSettings);
+  } = useStoreData("buildingGenerationSettings");
 
   const data = useMemo(
     () => measurePerformance("Buildings geometry data", () => entries.length
@@ -155,21 +155,21 @@ export function BuildingMeshes({ entries }: { entries: BuildingSourceEntry[] }) 
     <mesh geometry={geometries.roof} material={materials.roof} />
     {geometries.foundation ? <mesh geometry={geometries.foundation} material={materials.foundation} /> : null}
   </>;
-}
+});
 
 /**
- * 陦ｨ遉ｺ荳ｭ縺ｮ Feature collection 縺ｫ蜷ｫ縺ｾ繧後ｋ蟒ｺ迚ｩ繧・3D 陦ｨ遉ｺ縺吶ｋ縲・ */
+ * 表示中の Feature collection に含まれる建物めE3D 表示する、E */
 export default function Buildings() {
   const { showBuildings } = useSceneVisibility();
   const featureCollections = useStoreData("featureCollections");
   const originCoordinate = useStoreData("originCoordinate");
   const camera = useThree(state => state.camera);
   const invalidate = useThree(state => state.invalidate);
-  const [cameraPosition, setCameraPosition] = useState(() => camera.position.clone());
+  const [cameraPosition, setCameraPosition] = useState(() => cameraControlsState.target.clone());
   const lastCameraCheck = useRef(0);
 
   useEffect(() => {
-    setCameraPosition(camera.position.clone());
+    setCameraPosition(cameraControlsState.target.clone());
     invalidate();
   }, [camera, featureCollections, invalidate]);
 
@@ -177,9 +177,12 @@ export default function Buildings() {
     if (clock.elapsedTime - lastCameraCheck.current < 0.5) return;
     lastCameraCheck.current = clock.elapsedTime;
 
-    if (camera.position.distanceToSquared(cameraPosition) < 400 ** 2) return;
+    const focus = cameraControlsState.target;
+    const dx = focus.x - cameraPosition.x;
+    const dz = focus.z - cameraPosition.z;
+    if (dx * dx + dz * dz < 25 ** 2) return;
 
-    setCameraPosition(camera.position.clone());
+    setCameraPosition(focus.clone());
     invalidate();
   });
 
@@ -196,6 +199,8 @@ export default function Buildings() {
     [allEntries, originCoordinate],
   );
 
+  const previousEntriesRef = useRef<BuildingSourceEntry[]>([]);
+
   const entries = useMemo<BuildingSourceEntry[]>(() => measurePerformance("Buildings filter", () => {
     if (!showBuildings) return [];
 
@@ -205,7 +210,7 @@ export default function Buildings() {
     const maxCellZ = Math.floor((cameraPosition.z + BUILDING_VISIBLE_DISTANCE) / BUILDING_CELL_SIZE);
     const distanceSquared = BUILDING_VISIBLE_DISTANCE ** 2;
 
-    return buildingIndex.map(entry => {
+    const nextEntries = buildingIndex.map(entry => {
       const features: Feature[] = [];
       for (let cellX = minCellX; cellX <= maxCellX; cellX++) {
         for (let cellZ = minCellZ; cellZ <= maxCellZ; cellZ++) {
@@ -225,6 +230,21 @@ export default function Buildings() {
         ? { id: entry.id, value: { ...entry.value, features } }
         : undefined;
     }).filter((entry): entry is BuildingSourceEntry => entry !== undefined);
+
+    const previousEntries = previousEntriesRef.current;
+    const isSame = previousEntries.length === nextEntries.length
+      && previousEntries.every((previousEntry, entryIndex) => {
+        const nextEntry = nextEntries[entryIndex];
+        if (previousEntry.id !== nextEntry.id) return false;
+        const previousFeatures = previousEntry.value.features;
+        const nextFeatures = nextEntry.value.features;
+        return previousFeatures.length === nextFeatures.length
+          && previousFeatures.every((feature, featureIndex) => feature === nextFeatures[featureIndex]);
+      });
+
+    if (isSame) return previousEntries;
+    previousEntriesRef.current = nextEntries;
+    return nextEntries;
   }), [buildingIndex, cameraPosition, showBuildings]);
 
   useEffect(() => {

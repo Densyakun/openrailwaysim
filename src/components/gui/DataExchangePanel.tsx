@@ -1,4 +1,4 @@
-// データ管理GUI — コピペ、ダウンロード、アップロード
+// データ管理UI — コピー、ダウンロード、アップロード
 import React, { useState } from 'react';
 import {
   Paper, Stack, Button, Typography, Box, Snackbar, Alert, Divider,
@@ -16,6 +16,7 @@ import {
   downloadJSON, uploadJSON, copyToClipboard, pasteFromClipboard,
   TrackModelExportData, TrainExportData,
 } from '@/lib/dataExchange';
+import ProceduralGenerationPanel from './ProceduralGenerationPanel';
 
 export default function DataExchangePanel() {
   const [snackbar, setSnackbar] = useState<{ open: boolean; message: string; severity: 'success' | 'error' }>({
@@ -136,7 +137,7 @@ export default function DataExchangePanel() {
   };
 
   return (
-    <Paper sx={{ p: 1.5, pointerEvents: 'auto', userSelect: 'none', width: 'min(320px, 90vw)', maxHeight: 'calc(100dvh - 140px)', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box' }}>
+    <Paper sx={{ p: 1.5, pointerEvents: 'auto', userSelect: 'none', width: 'min(360px, 90vw)', maxHeight: 'calc(100dvh - 140px)', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box' }}>
       <Typography variant="subtitle2" fontWeight="bold" gutterBottom>
         データ管理
       </Typography>
@@ -202,6 +203,10 @@ export default function DataExchangePanel() {
           </Button>
         </Stack>
       </Box>
+
+      <Divider sx={{ my: 1 }} />
+
+      <ProceduralGenerationPanel />
 
       <Snackbar
         open={snackbar.open}

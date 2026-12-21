@@ -10,6 +10,9 @@ import { useSceneVisibility } from '@/lib/client/sceneVisibility';
 import { Tunnel, createTunnelExtrudeGeometry } from '@/lib/tunnel';
 import { Track, TransitionCurve, getPosition, getRotation } from '@/lib/tracks';
 import { useStoreData } from "@/lib/client/useStoreData";
+import { useDistanceCulling } from './useDistanceCulling';
+
+const TUNNEL_VISIBLE_DISTANCE = 1500;
 
 function TunnelMeshItem({ tunnel }: { tunnel: Tunnel }) {
   const { selectedTunnelId } = useSnapshot(constructionState);
@@ -115,13 +118,39 @@ function TunnelMeshItem({ tunnel }: { tunnel: Tunnel }) {
 
 export default function Tunnels() {
   const tunnels = useStoreData("tunnels");
+  const tracks = useStoreData("tracks");
+  const { selectedTunnelId } = useSnapshot(constructionState);
   const { showTunnels } = useSceneVisibility();
+
+  const tunnelPositions = useMemo(() => {
+    const positions: { [id: string]: THREE.Vector3 | null } = {};
+    Object.values(tunnels).forEach(tunnel => {
+      const track = tunnel.trackId ? tracks[tunnel.trackId] as Track | TransitionCurve | undefined : undefined;
+      if (!track) {
+        positions[tunnel.id] = null;
+        return;
+      }
+      positions[tunnel.id] = getPosition(
+        track,
+        Math.max(0, Math.min(track.length, (tunnel.startLength + tunnel.endLength) / 2)),
+      );
+    });
+    return positions;
+  }, [tunnels, tracks]);
+
+  const visibleTunnelIds = useDistanceCulling(tunnelPositions, TUNNEL_VISIBLE_DISTANCE);
+  const tunnelIds = useMemo(
+    () => Object.keys(tunnels).filter(id =>
+      visibleTunnelIds.has(id) || id === selectedTunnelId
+    ),
+    [tunnels, selectedTunnelId, visibleTunnelIds],
+  );
 
   if (!showTunnels || !tunnels || Object.keys(tunnels).length === 0) return null;
 
   return (
     <group>
-      {Object.keys(tunnels).map(id => (
+      {tunnelIds.map(id => (
         <TunnelMeshItem key={id} tunnel={tunnels[id]} />
       ))}
     </group>

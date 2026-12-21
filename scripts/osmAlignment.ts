@@ -1369,15 +1369,16 @@ function createAlignmentTracksV2(
 
   const addTrack = (track: SerializableTrack) => {
     const trackId = `${options.idPrefix}-track-${trackIds.length}`;
+    const storedTrack = roundTrack(track);
     if (previousId)
-      connectTwoTracks(tracks[previousId], previousId, true, track, trackId, false);
-    tracks[trackId] = track;
+      connectTwoTracks(tracks[previousId], previousId, true, storedTrack, trackId, false);
+    tracks[trackId] = storedTrack;
     trackIds.push(trackId);
     previousId = trackId;
+    return storedTrack;
   };
 
   let currentPoint = points[0];
-  let currentHeading = kinematics.headings[0];
 
   for (let index = 0; index <= intervals.length; index++) {
     const spanStart = index === 0 ? 0 : intervals[index - 1].end;
@@ -1390,9 +1391,9 @@ function createAlignmentTracksV2(
 
       if (0.01 < trackLength) {
         const direction = normalize(difference);
-        addTrack(createStraightTrack(currentPoint, direction, trackLength, options.trackModels));
-        currentPoint = target;
-        currentHeading = directionToHeading(direction);
+        const storedTrack = addTrack(createStraightTrack(currentPoint, direction, trackLength, options.trackModels));
+        const straightEnd = getTrackEnd(storedTrack);
+        currentPoint = straightEnd.position;
       }
     }
 
@@ -1407,21 +1408,16 @@ function createAlignmentTracksV2(
 
     if (!curve) continue;
 
-    addTrack(curve.track);
-    const curveEnd = getTrackEnd(curve.track);
+    const storedTrack = addTrack(curve.track);
+    const curveEnd = getTrackEnd(storedTrack);
     currentPoint = curveEnd.position;
-    currentHeading = curveEnd.heading;
   }
 
   if (options.closed && 1 < trackIds.length)
     connectTwoTracks(tracks[trackIds[trackIds.length - 1]], trackIds[trackIds.length - 1], true, tracks[trackIds[0]], trackIds[0], false);
 
-  const roundedTracks = Object.fromEntries(
-    Object.entries(tracks).map(([trackId, track]) => [trackId, roundTrack(track)]),
-  );
-
   return {
-    tracks: roundedTracks,
+    tracks,
     trackIds,
     curveCount: intervals.length,
   };

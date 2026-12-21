@@ -1,10 +1,10 @@
-// プラットフォーム（ホーム）のデータモデルとジオメトリ生成
+// プラットホーム（ホーム）のデータモデルとジオメトリ生成
 import * as THREE from 'three';
 import { store } from './game';
 import { getPosition, getRotation, Track, TrackShape } from './tracks';
 
 /**
- * プラットフォーム（島）の定義
+ * プラットホーム（島）の定義
  */
 export type Platform = {
   id: string;
@@ -122,7 +122,7 @@ export function getPlatformOffsetPoints(
 }
 
 /**
- * 境界線からプラットフォームのポリゴンを生成する
+ * 境界線からプラットホームのポリゴンを生成する
  */
 export function createPlatformPolygon(
   platform: Platform,
@@ -159,7 +159,7 @@ export function createPlatformPolygon(
 }
 
 /**
- * プラットフォームのメッシュを生成する
+ * プラットホームのメッシュを生成する
  */
 export function createPlatformMesh(
   platform: Platform,
@@ -194,7 +194,7 @@ export function createPlatformMesh(
 }
 
 /**
- * プラットフォームのベース高さを取得する
+ * プラットホームのベース高さを取得する
  */
 function getPlatformBaseHeight(platform: Platform): number {
   if (platform.trackIds.length === 0) return 0;
@@ -209,7 +209,7 @@ function getPlatformBaseHeight(platform: Platform): number {
 }
 
 /**
- * プラットフォームの境界線を描画するポイントを取得する
+ * プラットホームの境界線を描画するポイントを取得する
  */
 export function getPlatformBoundaryPoints(
   platform: Platform,
@@ -218,7 +218,7 @@ export function getPlatformBoundaryPoints(
 }
 
 /**
- * プラットフォームの面積を概算する
+ * プラットホームの面積を概算する
  */
 export function estimatePlatformArea(platform: Platform): number {
   const polygon = createPlatformPolygon(platform);
@@ -235,7 +235,7 @@ export function estimatePlatformArea(platform: Platform): number {
 }
 
 /**
- * 複数のプラットフォームをブーリアン演算で結合する
+ * 複数のプラットホームをブーリアン演算で結合する
  * 注：現在は単純な結合のみ対応
  */
 export function mergePlatforms(
@@ -253,7 +253,7 @@ export function mergePlatforms(
 }
 
 /**
- * プラットフォームをGLTF形式でエクスポートする
+ * プラットホームをGLTF形式でエクスポートする
  */
 export async function exportPlatformAsGLTF(platform: Platform): Promise<Blob | null> {
   const geometry = createPlatformMesh(platform);
@@ -288,7 +288,7 @@ export async function exportPlatformAsGLTF(platform: Platform): Promise<Blob | n
 }
 
 /**
- * 複数のプラットフォームをGLTF形式でエクスポートする
+ * 複数のプラットホームをGLTF形式でエクスポートする
  */
 export async function exportPlatformsAsGLTF(platforms: Platform[]): Promise<Blob | null> {
   if (platforms.length === 0) return null;

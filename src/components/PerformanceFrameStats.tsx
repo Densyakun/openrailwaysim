@@ -9,7 +9,7 @@ import {
 export default function PerformanceFrameStats() {
   useEffect(() => {
     startPerformanceObserver();
-    const interval = setInterval(publishPerformance, 500);
+    const interval = setInterval(publishPerformance, 2000);
     return () => clearInterval(interval);
   }, []);
 

@@ -8,6 +8,11 @@ import { deserialize, ORSAppDataType, orsAppDataTypeId, SerializableORSAppDataTy
 import { ConstructionZone } from "./construction";
 import { Tunnel } from "./tunnel";
 import { withoutSharedSaveData } from "./saveSource";
+import { normalizeBuildingGenerationSettings, type BuildingGenerationSettings } from "./buildingGenerationSettings";
+import {
+  normalizeProceduralGenerationConfig,
+  type ProceduralGenerationConfig,
+} from "./proceduralRegistry";
 import {
   TerrainCsgCacheSaveData,
   exportTerrainCsgCache,
@@ -35,6 +40,8 @@ export type ORSAppSaveDataType = {
   tunnels: { [key: string]: Tunnel };
   platforms?: { [key: string]: any };
   worldModels?: { [key: string]: any };
+  buildingGenerationSettings?: BuildingGenerationSettings;
+  proceduralGeneration?: ProceduralGenerationConfig;
   terrainCsgCache?: TerrainCsgCacheSaveData;
 };
 
@@ -79,6 +86,8 @@ export function normalizeSaveData(saveData: ORSAppSaveDataType): ORSAppSaveDataT
   saveData.tunnels = saveData.tunnels || defaultEmptyMap();
   saveData.platforms = saveData.platforms || defaultEmptyMap();
   saveData.worldModels = saveData.worldModels || defaultEmptyMap();
+  saveData.buildingGenerationSettings = normalizeBuildingGenerationSettings(saveData.buildingGenerationSettings);
+  saveData.proceduralGeneration = normalizeProceduralGenerationConfig(saveData.proceduralGeneration);
   if (typeof saveData.originCoordinate === "undefined" || !Array.isArray(saveData.originCoordinate)) {
     saveData.originCoordinate = [139.7, 35.691];
   }

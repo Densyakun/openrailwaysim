@@ -17,9 +17,12 @@ import {
   getConstructionFrames,
 } from '@/lib/construction';
 import { getTerrainHeightAt, HeightmapType } from '@/lib/terrain';
-import { Track, TransitionCurve } from '@/lib/tracks';
+import { getPosition, Track, TransitionCurve } from '@/lib/tracks';
 import { Position } from 'geojson';
 import { useStoreData } from "@/lib/client/useStoreData";
+import { useDistanceCulling } from './useDistanceCulling';
+
+const CONSTRUCTION_VISIBLE_DISTANCE = 1500;
 
 function createTerrainSampler(
   originCoordinate: Position,
@@ -151,6 +154,7 @@ export default function ConstructionZones() {
   const originCoordinate = useStoreData("originCoordinate");
   const terrains = useStoreData("terrains");
   const tracks = useStoreData("tracks");
+  const { selectedZoneId } = useSnapshot(constructionState);
   const { showConstructionZones, showConstructionSolids } = useSceneVisibility();
 
   const terrainHeightAt = useMemo(
@@ -158,12 +162,36 @@ export default function ConstructionZones() {
     [originCoordinate, terrains],
   );
 
+  const zonePositions = useMemo(() => {
+    const positions: { [id: string]: THREE.Vector3 | null } = {};
+    Object.values(constructionZones).forEach(zone => {
+      const track = zone.trackId ? tracks[zone.trackId] as Track | TransitionCurve | undefined : undefined;
+      if (!track) {
+        positions[zone.id] = null;
+        return;
+      }
+      positions[zone.id] = getPosition(
+        track,
+        Math.max(0, Math.min(track.length, (zone.startLength + zone.endLength) / 2)),
+      );
+    });
+    return positions;
+  }, [constructionZones, tracks]);
+
+  const visibleZoneIds = useDistanceCulling(zonePositions, CONSTRUCTION_VISIBLE_DISTANCE);
+  const zoneIds = useMemo(
+    () => Object.keys(constructionZones).filter(id =>
+      visibleZoneIds.has(id) || id === selectedZoneId
+    ),
+    [constructionZones, selectedZoneId, visibleZoneIds],
+  );
+
   if (!constructionZones || Object.keys(constructionZones).length === 0) return null;
   if (!showConstructionZones && !showConstructionSolids) return null;
 
   return (
     <group>
-      {Object.keys(constructionZones).map(id => (
+      {zoneIds.map(id => (
         <ConstructionZoneItem
           key={id}
           zone={constructionZones[id]}

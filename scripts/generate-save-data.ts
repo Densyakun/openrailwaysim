@@ -17,6 +17,16 @@ import { createStandardTrainFormat, createUISotetsu20000SeriesMasterControllerCo
 import type { StandardCarFormat } from "../lib/trainExamples";
 import type { SerializableTrainFormat } from "../lib/trains";
 import { createAlignmentFromLineString } from "./osmAlignment";
+import {
+  normalizeProceduralGenerationConfig,
+  type ProceduralGenerationConfig,
+} from "../lib/proceduralRegistry";
+import {
+  buildLaneAlignments,
+  getStationChainages,
+  validateTrackChainSeams,
+  type TrackLayoutDefinition,
+} from "./trackLayout";
 
 type Station = {
   id: string;
@@ -42,6 +52,7 @@ type LineDefinition = {
   minCurveRadius?: number;
   minCurveLength?: number;
   minCurveArcLength?: number;
+  layout?: TrackLayoutDefinition;
 };
 
 type TrainDefinition = {
@@ -254,6 +265,30 @@ const lines: LineDefinition[] = [
     },
     maxCurveRadius: 2500,
     minCurveRadius: 100,
+    layout: {
+      reference: 0,
+      lanes: [
+        { id: "outer", idPrefix: "yamanote-outer", direction: "forward", offsetSign: 1 },
+        {
+          id: "inner",
+          idPrefix: "yamanote-inner",
+          direction: "reverse",
+          defaultOffset: 4.1,
+          offsetSign: "auto",
+          alignToRelationIndex: 1,
+        },
+      ],
+      defaultTemplate: "double",
+      templates: {
+        double: {
+          offsets: {
+            outer: 0,
+            inner: 4.1,
+          },
+        },
+      },
+      transitionLength: 40,
+    },
   },
   {
     id: "keio",
@@ -335,6 +370,43 @@ function createTrackModel(gauge: number): TrackModel[] {
 
 const osmCacheDirectory = path.resolve("scripts/.osm-cache");
 const refreshOsm = process.argv.includes("--refresh-osm");
+const generationConfigPath = process.argv
+  .find(argument => argument.startsWith("--config="))
+  ?.slice("--config=".length);
+const outputSaveName = process.argv
+  .find(argument => argument.startsWith("--save-name="))
+  ?.slice("--save-name=".length);
+const generationConfig: ProceduralGenerationConfig | undefined = generationConfigPath
+  ? normalizeProceduralGenerationConfig(JSON.parse(readFileSync(generationConfigPath, "utf8")))
+  : undefined;
+
+function getTerrainGenerationSettings(lineId: string) {
+  const settings = generationConfig?.settings?.terrain;
+  return {
+    enabled: settings?.enabled ?? lineId === "yamanote",
+    sampleIntervalMeters: settings?.sampleIntervalMeters ?? 100,
+  };
+}
+
+function getBuildingGenerationSettings(lineId: string) {
+  const settings = generationConfig?.settings?.buildings;
+  return {
+    enabled: settings?.enabled ?? lineId === "yamanote",
+  };
+}
+
+function applyTrackGenerationSettings(line: LineDefinition): LineDefinition {
+  const tracks = generationConfig?.settings?.tracks;
+  return {
+    ...line,
+    gauge: tracks?.gaugeMm ?? line.gauge,
+    designSpeedKmh: tracks?.designSpeedKmh ?? line.designSpeedKmh,
+    maxCurveRadius: tracks?.maxCurveRadius ?? line.maxCurveRadius,
+    minCurveRadius: tracks?.minCurveRadius ?? line.minCurveRadius,
+    minCurveLength: tracks?.minCurveLength ?? line.minCurveLength,
+    minCurveArcLength: tracks?.minCurveArcLength ?? line.minCurveArcLength,
+  };
+}
 
 function coordinateDistanceMeters(a: Position, b: Position) {
   const latitude = (a[1] + b[1]) * Math.PI / 360;
@@ -371,11 +443,77 @@ function pickRelations(osm: OsmResponse, line: LineDefinition) {
     .map(value => value.relation);
 }
 
-function pickRelation(osm: OsmResponse, line: LineDefinition) {
-  return pickRelations(osm, line)[0];
+function coordinateKey(coordinate: Position) {
+  return `${coordinate[0].toFixed(7)},${coordinate[1].toFixed(7)}`;
 }
 
-function assembleRelationLineString(relation: OsmElement): { coordinates: Position[]; closed: boolean } {
+function removePolylineLoops(coordinates: Position[]) {
+  const result = [...coordinates];
+  let changed = true;
+
+  while (changed) {
+    changed = false;
+    const seen = new Map<string, number>();
+
+    for (let index = 0; index < result.length; index++) {
+      const key = coordinateKey(result[index]);
+      const previousIndex = seen.get(key);
+
+      if (previousIndex === undefined) {
+        seen.set(key, index);
+        continue;
+      }
+
+      // 環状路線の閉合点は残す
+      if (index === result.length - 1 && previousIndex === 0) continue;
+
+      result.splice(previousIndex + 1, index - previousIndex);
+      changed = true;
+      break;
+    }
+  }
+
+  return result;
+}
+
+function removePolylineSpikes(coordinates: Position[]) {
+  const result = [...coordinates];
+  let changed = true;
+
+  while (changed) {
+    changed = false;
+
+    for (let index = 1; index < result.length - 1; index++) {
+      const previous = result[index - 1];
+      const current = result[index];
+      const next = result[index + 1];
+      const incoming = [current[0] - previous[0], current[1] - previous[1]];
+      const outgoing = [next[0] - current[0], next[1] - current[1]];
+      const incomingLength = Math.hypot(incoming[0], incoming[1]);
+      const outgoingLength = Math.hypot(outgoing[0], outgoing[1]);
+
+      if (incomingLength < 1e-12 || outgoingLength < 1e-12) continue;
+
+      const dot = (
+        incoming[0] * outgoing[0] + incoming[1] * outgoing[1]
+      ) / (incomingLength * outgoingLength);
+
+      // 路線が同じ区間を折り返している場合は、折り返し点を除去する
+      if (dot < -0.9) {
+        result.splice(index, 1);
+        changed = true;
+        break;
+      }
+    }
+  }
+
+  return result;
+}
+
+function assembleRelationLineString(
+  relation: OsmElement,
+  options: { removeLoops?: boolean } = {},
+): { coordinates: Position[]; closed: boolean } {
   const segments: Position[][] = [];
   let current: Position[] = [];
 
@@ -420,10 +558,13 @@ function assembleRelationLineString(relation: OsmElement): { coordinates: Positi
   if (!best)
     throw new Error(`OSM relation ${relation.id} の線形を取得できませんでした`);
 
-  const coordinates = best.filter((coordinate, index) =>
+  const rawCoordinates = best.filter((coordinate, index) =>
     index === 0
     || 0.01 < coordinateDistanceMeters(best[index - 1], coordinate)
   );
+  const coordinates = options.removeLoops
+    ? removePolylineSpikes(removePolylineLoops(rawCoordinates))
+    : rawCoordinates;
 
   return {
     coordinates,
@@ -432,13 +573,26 @@ function assembleRelationLineString(relation: OsmElement): { coordinates: Positi
 }
 
 async function loadOsmLine(line: LineDefinition) {
-  const cacheFile = path.join(osmCacheDirectory, `${line.id}.json`);
+  const relationIds = generationConfig?.target?.relationIds ?? [];
+  const configuredBbox = generationConfig?.target?.bbox;
+  const hasCustomBbox = !!configuredBbox
+    && configuredBbox.some((value, index) => value !== line.osm.bbox[index]);
+  const cacheSuffix = relationIds.length
+    ? `.relations.${relationIds.join("-")}`
+    : hasCustomBbox
+      ? `.bbox.${(configuredBbox ?? line.osm.bbox).join("_")}`
+      : "";
+  const cacheFile = path.join(osmCacheDirectory, `${line.id}${cacheSuffix}.json`);
 
   if (!refreshOsm && existsSync(cacheFile))
     return JSON.parse(readFileSync(cacheFile, "utf8")) as OsmResponse;
 
-  const [south, west, north, east] = line.osm.bbox;
-  const query = `[out:json][timeout:180];
+  const [south, west, north, east] = generationConfig?.target?.bbox ?? line.osm.bbox;
+  const query = relationIds.length
+    ? `[out:json][timeout:180];
+relation(id:${relationIds.join(",")});
+out geom;`
+    : `[out:json][timeout:180];
 relation["route"~"${line.osm.routeRegex}"]["name"~"${line.osm.nameRegex}"](${south},${west},${north},${east});
 out geom;`;
 
@@ -449,6 +603,21 @@ out geom;`;
   mkdirSync(osmCacheDirectory, { recursive: true });
   writeFileSync(cacheFile, JSON.stringify(result.osm), "utf8");
   return result.osm;
+}
+
+function getTargetRelations(osm: OsmResponse, line: LineDefinition) {
+  const relationIds = generationConfig?.target?.relationIds ?? [];
+  if (!relationIds.length)
+    return pickRelations(osm, line);
+
+  const byId = new Map(
+    osm.elements
+      .filter((element): element is OsmElement => element.type === "relation")
+      .map(relation => [relation.id, relation]),
+  );
+  return relationIds
+    .map(id => byId.get(id))
+    .filter((relation): relation is OsmElement => relation !== undefined);
 }
 
 function createFeatureCollection(line: LineDefinition, coordinates: Position[], relation: OsmElement) {
@@ -765,39 +934,6 @@ function createOsmFeatureCollection(features: Feature[]): FeatureCollection {
   };
 }
 
-async function loadTerrainAround(center: [lon: number, lat: number], radius = 1) {
-  const terrains: { [tileY: string]: { [tileX: string]: unknown } } = {};
-  const [centerX, centerY] = merc.px(center, terrainZoom) as [number, number];
-  const tileX = Math.floor(centerX / 256);
-  const tileY = Math.floor(centerY / 256);
-
-  for (let offsetY = -radius; offsetY <= radius; offsetY++) {
-    for (let offsetX = -radius; offsetX <= radius; offsetX++) {
-      const x = tileX + offsetX;
-      const y = tileY + offsetY;
-      const cacheFile = path.join(terrainCacheDirectory, `${x}_${y}.json`);
-
-      let heightmap: unknown;
-
-      if (!refreshOsm && existsSync(cacheFile)) {
-        heightmap = JSON.parse(readFileSync(cacheFile, "utf8"));
-      } else {
-        heightmap = await fetchHeightmap(x, y);
-        if (heightmap) {
-          mkdirSync(terrainCacheDirectory, { recursive: true });
-          writeFileSync(cacheFile, JSON.stringify(heightmap), "utf8");
-        }
-      }
-
-      if (!heightmap) continue;
-      if (!terrains[y]) terrains[y] = {};
-      terrains[y][x] = heightmap;
-    }
-  }
-
-  return terrains;
-}
-
 async function loadTerrainAlongCoordinates(coordinates: Position[], interval = 100) {
   const terrains: { [tileY: string]: { [tileX: string]: unknown } } = {};
   const tiles = new Map<string, { x: number; y: number }>();
@@ -884,7 +1020,10 @@ function isFeatureNear(feature: Feature, samples: Position[], maxDistance: numbe
   );
 }
 
-async function loadBuildingsAlongLine(coordinates: Position[]) {
+async function loadBuildingsAlongLine(
+  coordinates: Position[],
+  cacheName = "yamanote-line-buildings-200m",
+) {
   const samples = sampleCoordinates(coordinates, 1000);
   const clauses = samples
     .map(coordinate => `way["building"](around:800,${coordinate[1]},${coordinate[0]});`)
@@ -895,7 +1034,7 @@ ${clauses}
 );
 out geom;`;
 
-  return loadCachedOsm("yamanote-line-buildings-200m", query);
+  return loadCachedOsm(cacheName, query);
 }
 
 function createSquarePolygon(longitude: number, latitude: number, halfSizeMeters: number): Polygon {
@@ -950,7 +1089,14 @@ function createSkytreeFeatures(): Feature[] {
   ];
 }
 
-async function createYamanoteSurroundings(yamanoteCoordinates: Position[]) {
+async function createYamanoteSurroundings(
+  yamanoteCoordinates: Position[],
+  options: {
+    terrainEnabled: boolean;
+    terrainInterval: number;
+    buildingsEnabled: boolean;
+  },
+) {
   const railwayResponses: OsmResponse[] = [];
 
   for (const area of surroundingAreas) {
@@ -972,6 +1118,7 @@ out geom;`;
 
   const buildingResponses: OsmResponse[] = [];
 
+  if (options.buildingsEnabled) {
   for (const point of buildingPoints) {
     const [lon, lat] = point.coordinate;
     const query = `[out:json][timeout:180];
@@ -989,6 +1136,7 @@ out geom;`;
     buildingResponses.push(await loadBuildingsAlongLine(yamanoteCoordinates));
   } catch (error) {
     console.warn(`[yamanote] 沿線の建物を取得できませんでした: ${error}`);
+  }
   }
 
   const yamanoteSamples = sampleCoordinates(yamanoteCoordinates, 100);
@@ -1012,9 +1160,12 @@ out geom;`;
       return false;
     });
 
-  const buildingFeatures = mergeOsmFeatures(buildingResponses, "building")
-    .filter(feature => isFeatureNear(feature, yamanoteSamples, 200));
-  buildingFeatures.push(...createSkytreeFeatures());
+  const buildingFeatures = options.buildingsEnabled
+    ? mergeOsmFeatures(buildingResponses, "building")
+      .filter(feature => isFeatureNear(feature, yamanoteSamples, 200))
+    : [];
+  if (options.buildingsEnabled)
+    buildingFeatures.push(...createSkytreeFeatures());
 
   const featureCollections: { [key: string]: { value: FeatureCollection } } = {};
 
@@ -1034,10 +1185,15 @@ out geom;`;
     };
 
   let terrains = {};
-  try {
-    terrains = await loadTerrainAlongCoordinates(yamanoteCoordinates);
-  } catch (error) {
-    console.warn(`[yamanote] 地形を取得できませんでした: ${error}`);
+  if (options.terrainEnabled) {
+    try {
+      terrains = await loadTerrainAlongCoordinates(
+        yamanoteCoordinates,
+        options.terrainInterval,
+      );
+    } catch (error) {
+      console.warn(`[yamanote] 地形を取得できませんでした: ${error}`);
+    }
   }
 
   return { featureCollections, terrains };
@@ -1422,18 +1578,25 @@ async function main() {
   if (!linesToGenerate.length)
     throw new Error(`line not found: ${lineFilter}`);
 
-  for (const line of linesToGenerate) {
-    console.log(`[${line.id}] OSM データを読み込んでいます...`);
+  for (const lineDefinition of linesToGenerate) {
+    const line = applyTrackGenerationSettings(lineDefinition);
+    console.log(`[${line.id}] OSM チE�Eタを読み込んでぁE��ぁE..`);
 
     const osm = await loadOsmLine(line);
-    const relations = pickRelations(osm, line);
+    const relations = getTargetRelations(osm, line);
     if (!relations.length)
       throw new Error(`[${line.id}] OSM の路線リレーションが見つかりません`);
 
     const isYamanote = line.id === "yamanote";
     const relationPairs: { relation: OsmElement; idPrefix: string; label: string }[] = [];
+    const targetRelationIds = generationConfig?.target?.relationIds ?? [];
 
-    if (isYamanote) {
+    if (isYamanote && targetRelationIds.length) {
+      if (relations[0])
+        relationPairs.push({ relation: relations[0], idPrefix: "yamanote-outer", label: "\u5916\u56de\u308a" });
+      if (relations[1])
+        relationPairs.push({ relation: relations[1], idPrefix: "yamanote-inner", label: "\u5185\u56de\u308a" });
+    } else if (isYamanote) {
       const outer = relations.find(relation =>
         /外回り|Outer/i.test(`${relation.tags?.["name:ja"] ?? ""} ${relation.tags?.["name:en"] ?? ""}`)
       ) ?? relations[0];
@@ -1452,31 +1615,133 @@ async function main() {
 
     const assembledLines = relationPairs.map(pair => ({
       ...pair,
-      ...assembleRelationLineString(pair.relation),
+      ...assembleRelationLineString(pair.relation, { removeLoops: line.loop ?? false }),
     }));
 
     const originCoordinate = assembledLines[0].coordinates[0];
 
     console.log(`[${line.id}] 線形を作成しています... (${(polylineLength(assembledLines[0].coordinates) / 1000).toFixed(2)} km)`);
 
+    const alignmentOptions = {
+      originCoordinate,
+      designSpeedKmh: line.designSpeedKmh,
+      gaugeMm: line.gauge,
+      trackModels: createTrackModel(line.gauge),
+      maxCurveRadius: line.maxCurveRadius,
+      minCurveRadius: line.minCurveRadius,
+      minCurveLength: line.minCurveLength,
+      minCurveArcLength: line.minCurveArcLength,
+    };
+
     const alignments = assembledLines.map(assembledLine => ({
       ...assembledLine,
       alignment: createAlignmentFromLineString(assembledLine.coordinates, {
-        originCoordinate,
-        designSpeedKmh: line.designSpeedKmh,
-        gaugeMm: line.gauge,
-        trackModels: createTrackModel(line.gauge),
+        ...alignmentOptions,
         idPrefix: assembledLine.idPrefix,
-        maxCurveRadius: line.maxCurveRadius,
-        minCurveRadius: line.minCurveRadius,
-        minCurveLength: line.minCurveLength,
-        minCurveArcLength: line.minCurveArcLength,
         closed: line.loop ?? assembledLine.closed,
       }),
     }));
 
-    const tracks = Object.assign({}, ...alignments.map(assembledLine => assembledLine.alignment.tracks));
-    const trackIds = alignments[0].alignment.trackIds;
+    let generatedAlignments = alignments;
+
+    if (line.layout) {
+      const layoutReferenceIndex = line.layout.reference ?? 0;
+      const referenceAlignment = alignments[layoutReferenceIndex];
+
+      if (!referenceAlignment)
+        throw new Error(`[${line.id}] layout reference not found: ${layoutReferenceIndex}`);
+
+      const referenceIssues = validateTrackChainSeams(
+        referenceAlignment.alignment.trackIds,
+        referenceAlignment.alignment.tracks,
+        { closed: line.loop ?? referenceAlignment.closed, maxPositionError: 0.05, maxTangentError: 0.01 },
+      );
+      if (referenceIssues.length)
+        console.warn(
+          `[${line.id}] 基準線形 ${referenceAlignment.idPrefix} の継ぎ目 ${referenceIssues.length} 件に誤差があります`
+        );
+      referenceIssues.slice(0, 5).forEach(issue => {
+        console.warn(
+          `[${line.id}] 基準 ${issue.index}: `
+          + `位置 ${issue.positionError.toFixed(4)}m, `
+          + `接線 ${issue.tangentError.toFixed(6)}, `
+          + `接続 ${issue.linked}`
+        );
+      });
+
+      const referenceStationProjections = line.stations.map(station =>
+        projectStationToTracks(
+          station,
+          originCoordinate,
+          referenceAlignment.alignment.trackIds,
+          referenceAlignment.alignment.tracks,
+        )
+      );
+      const stationChainages = getStationChainages(
+        referenceStationProjections,
+        line.stations.map(station => station.id),
+        referenceAlignment.alignment.trackIds,
+        referenceAlignment.alignment.tracks,
+      );
+
+      const autoSignTargets: { [laneId: string]: Position[] } = {};
+      line.layout.lanes.forEach(lane => {
+        if (typeof lane.alignToRelationIndex !== "number") return;
+        const target = assembledLines[lane.alignToRelationIndex];
+        if (target) autoSignTargets[lane.id] = target.coordinates;
+      });
+
+      const laneAlignments = buildLaneAlignments({
+        referenceTrackIds: referenceAlignment.alignment.trackIds,
+        referenceTracks: referenceAlignment.alignment.tracks,
+        layout: line.layout,
+        stationChainages,
+        originCoordinate,
+        alignmentOptions: {
+          ...alignmentOptions,
+          idPrefix: referenceAlignment.idPrefix,
+        },
+        closed: line.loop ?? referenceAlignment.closed,
+        autoSignTargets,
+      });
+
+      generatedAlignments = laneAlignments.map(lane => ({
+        relation: referenceAlignment.relation,
+        idPrefix: lane.lane.id,
+        label: lane.lane.id === "inner" ? "内回り" : lane.lane.id,
+        coordinates: lane.coordinates,
+        closed: line.loop ?? referenceAlignment.closed,
+        alignment: lane.alignment,
+      }));
+
+      generatedAlignments.forEach(assembledLine => {
+        const issues = validateTrackChainSeams(
+          assembledLine.alignment.trackIds,
+          assembledLine.alignment.tracks,
+          {
+            closed: line.loop ?? referenceAlignment.closed,
+            maxPositionError: 0.15,
+            maxTangentError: 0.01,
+          },
+        );
+        if (issues.length) {
+          console.warn(
+            `[${line.id}] ${assembledLine.idPrefix} の継ぎ目 ${issues.length} 件に誤差があります`
+          );
+          issues.slice(0, 5).forEach(issue => {
+            console.warn(
+              `[${line.id}] ${assembledLine.idPrefix} ${issue.index}: `
+              + `位置 ${issue.positionError.toFixed(4)}m, `
+              + `接線 ${issue.tangentError.toFixed(6)}, `
+              + `接続 ${issue.linked}`
+            );
+          });
+        }
+      });
+    }
+
+    const tracks = Object.assign({}, ...generatedAlignments.map(assembledLine => assembledLine.alignment.tracks));
+    const trackIds = generatedAlignments[0].alignment.trackIds;
 
     if (!trackIds.length)
       throw new Error(`[${line.id}] 軌道を作成できませんでした`);
@@ -1486,7 +1751,7 @@ async function main() {
     );
 
     const platforms: Record<string, unknown> = {};
-    alignments.forEach((assembledLine, index) => {
+    generatedAlignments.forEach((assembledLine, index) => {
       const projections = line.stations.map(station =>
         projectStationToTracks(
           station,
@@ -1500,14 +1765,14 @@ async function main() {
         line,
         projections.filter((projection): projection is StationProjection => projection !== undefined),
         assembledLine.alignment.tracks,
-        index === 0 ? `platform-${line.id}` : `platform-${line.id}-inner`,
+        index === 0 ? `platform-${line.id}` : `platform-${line.id}-${assembledLine.idPrefix}`,
       ));
     });
 
     const lineFeatureCollections: { [key: string]: { value: FeatureCollection } } = {};
-    alignments.forEach((assembledLine, index) => {
-      const id = index === 0 ? `line-${line.id}` : `line-${line.id}-inner`;
-      const name = index === 0 ? line.name : `${line.name}（内回り）`;
+    generatedAlignments.forEach((assembledLine, index) => {
+      const id = index === 0 ? `line-${line.id}` : `line-${line.id}-${assembledLine.idPrefix}`;
+      const name = index === 0 ? line.name : `${line.name}（${assembledLine.label}）`;
       lineFeatureCollections[id] = {
         value: createFeatureCollection(
           { ...line, id, name },
@@ -1554,6 +1819,8 @@ async function main() {
       ...line.trainIds.map(trainId => trainFormatPaths[trainId]),
     ].map(includePath);
 
+    const terrainSettings = getTerrainGenerationSettings(line.id);
+    const buildingSettings = getBuildingGenerationSettings(line.id);
     const saveData = {
       includes,
       originCoordinate,
@@ -1575,11 +1842,38 @@ async function main() {
       tunnels: {},
       platforms,
       worldModels: {},
+      proceduralGeneration: {
+        procedure: "generate-save-data",
+        options: {
+          line: line.id,
+        },
+        target: {
+          type: "osm-relation",
+          relationIds: relationPairs.map(pair => pair.relation.id),
+          bbox: generationConfig?.target?.bbox ?? line.osm.bbox,
+        },
+        settings: {
+          tracks: {
+            gaugeMm: line.gauge,
+            designSpeedKmh: line.designSpeedKmh,
+            maxCurveRadius: line.maxCurveRadius,
+            minCurveRadius: line.minCurveRadius,
+            minCurveLength: line.minCurveLength,
+            minCurveArcLength: line.minCurveArcLength,
+          },
+          terrain: terrainSettings,
+          buildings: buildingSettings,
+        },
+      },
     };
 
     if (line.id === "yamanote") {
       try {
-        const surroundings = await createYamanoteSurroundings(assembledLines[0].coordinates);
+        const surroundings = await createYamanoteSurroundings(assembledLines[0].coordinates, {
+          terrainEnabled: terrainSettings.enabled,
+          terrainInterval: terrainSettings.sampleIntervalMeters,
+          buildingsEnabled: buildingSettings.enabled,
+        });
         Object.assign(saveData.featureCollections, surroundings.featureCollections);
         Object.assign(saveData.terrains, surroundings.terrains);
 
@@ -1594,28 +1888,57 @@ async function main() {
       }
 
       const profileTerrains = saveData.terrains as { [tileY: string]: { [tileX: string]: unknown } };
-      applyVerticalProfileToChain(
-        alignments[0].alignment.trackIds,
-        tracks,
-        originCoordinate,
-        profileTerrains,
-        saveData.constructionZones,
-        { closed: true, constructionPrefix: "yamanote-outer", maxConstructionZones: 40 },
-      );
-      if (alignments[1]) {
+      generatedAlignments.forEach(assembledLine => {
         applyVerticalProfileToChain(
-          alignments[1].alignment.trackIds,
+          assembledLine.alignment.trackIds,
           tracks,
           originCoordinate,
           profileTerrains,
           saveData.constructionZones,
-          { closed: true, constructionPrefix: "yamanote-inner", maxConstructionZones: 40 },
+          {
+            closed: true,
+            constructionPrefix: `yamanote-${assembledLine.idPrefix}`,
+            maxConstructionZones: 40,
+          },
         );
+      });
+    } else {
+      if (terrainSettings.enabled) {
+        try {
+          saveData.terrains = await loadTerrainAlongCoordinates(
+            assembledLines[0].coordinates,
+            terrainSettings.sampleIntervalMeters,
+          );
+        } catch (error) {
+          console.warn(`[${line.id}] 地形を取得できませんでした: ${error}`);
+        }
+      }
+      if (buildingSettings.enabled) {
+        try {
+          const buildingOsm = await loadBuildingsAlongLine(
+            assembledLines[0].coordinates,
+            `${line.id}-line-buildings-200m`,
+          );
+          const lineSamples = sampleCoordinates(assembledLines[0].coordinates, 100);
+          const buildingFeatures = mergeOsmFeatures([buildingOsm], "building")
+            .filter(feature => isFeatureNear(feature, lineSamples, 200));
+          if (buildingFeatures.length) {
+            saveData.featureCollections[`${line.id}-buildings`] = {
+              value: createOsmFeatureCollection(buildingFeatures),
+            };
+          }
+        } catch (error) {
+          console.warn(`[${line.id}] 沿線の建物を取得できませんでした: ${error}`);
+        }
       }
     }
 
-    writeJson(path.join(savesDirectory, `${line.id}.json`), saveData, false);
-    const curveCount = alignments.reduce((total, assembledLine) => total + assembledLine.alignment.curveCount, 0);
+    writeJson(
+      path.join(savesDirectory, `${outputSaveName || line.id}.json`),
+      saveData,
+      false,
+    );
+    const curveCount = generatedAlignments.reduce((total, assembledLine) => total + assembledLine.alignment.curveCount, 0);
     console.log(`[${line.id}] 曲線 ${curveCount} 区間、軌道 ${Object.keys(tracks).length} 本`);
   }
 

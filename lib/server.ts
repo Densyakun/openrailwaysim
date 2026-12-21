@@ -27,6 +27,17 @@ import {
   resetTerrainCsgServerState,
   syncServerTerrainCsgBrushes,
 } from "./terrainCsgServer";
+import { normalizeBuildingGenerationSettings } from "./buildingGenerationSettings";
+import {
+  getCurrentProceduralJobState,
+  listProceduralProcedures,
+  runProceduralJob,
+  subscribeProceduralJobState,
+} from "./proceduralJobsServer";
+import {
+  generateSaveDataLineChoices,
+  normalizeProceduralGenerationConfig,
+} from "./proceduralRegistry";
 
 export const savesDir = process.env.ORS_SAVES_DIR || "./saves";
 
@@ -241,6 +252,28 @@ export async function setupServer(wss: WebSocketServer) {
     console.error(`Save data not found: ${saveFilePath(specifiedSaveName)}`);
   }
 
+  function resolveProceduralOptions(procedureId: string, rawOptions: unknown) {
+    const runtimeOptions = rawOptions && typeof rawOptions === "object" && !Array.isArray(rawOptions)
+      ? rawOptions as Record<string, unknown>
+      : {};
+
+    if (procedureId === "generate-save-data") {
+      const config = store.data.proceduralGeneration;
+      let line = config?.procedure === procedureId ? config.options?.line : undefined;
+      if (!line && currentSaveName && generateSaveDataLineChoices.some(choice => choice.value === currentSaveName))
+        line = currentSaveName;
+      if (!line)
+        throw new Error("現在のセーブデータに生成対象の路線が設定されていません");
+      return {
+        line,
+        refreshOsm: runtimeOptions.refreshOsm === true,
+        saveName: currentSaveName || line,
+      };
+    }
+
+    return runtimeOptions;
+  }
+
   const connectionPassword = process.env.CONNECTION_PASSWORD || "";
   const adminPassword = process.env.ADMIN_PASSWORD || "";
   const authenticatedClients = new Map<WSWebSocket, boolean>();
@@ -330,6 +363,8 @@ export async function setupServer(wss: WebSocketServer) {
       } else if (p[0] === "constructionZones" || p[0] === "tunnels") {
         push()
         terrainCsgChanged = true;
+      } else if (p[0] === "buildingGenerationSettings" || p[0] === "proceduralGeneration") {
+        push()
       } else if (p[0] === "nowDate") {
         push()
       } else if (p[0] === "trainFormats") {
@@ -476,6 +511,7 @@ export async function setupServer(wss: WebSocketServer) {
 
     if (!isMcp) {
       send(ws, MessageCode.FROM_SERVER_STATE, serializeStateWithCache());
+      send(ws, MessageCode.FROM_SERVER_PROCEDURAL_JOB_STATE, getCurrentProceduralJobState());
 
       send(ws, MessageCode.FROM_SERVER_CURRENT_SAVE, currentSaveName);
       send(ws, MessageCode.FROM_SERVER_CURRENT_SAVE_URL, currentSaveUrl);
@@ -763,6 +799,54 @@ export async function setupServer(wss: WebSocketServer) {
                 result = removeSaveValue(params.path);
                 broadcastSerializableState();
                 break;
+              case 'listProcedures':
+                result = {
+                  procedures: listProceduralProcedures(),
+                  job: getCurrentProceduralJobState(),
+                };
+                break;
+              case 'getProcedureStatus':
+                result = getCurrentProceduralJobState();
+                break;
+              case 'runProcedure': {
+                if (!isAdmin(ws as WSWebSocket))
+                  throw new Error('admin authentication required');
+                const procedure = typeof params.procedure === 'string' ? params.procedure : '';
+                if (!procedure) throw new Error('procedure is required');
+                result = runProceduralJob(procedure, resolveProceduralOptions(procedure, params.options));
+                break;
+              }
+              case 'getBuildingGenerationSettings':
+                result = { buildingGenerationSettings: store.data.buildingGenerationSettings };
+                break;
+              case 'setBuildingGenerationSettings': {
+                if (!isAdmin(ws as WSWebSocket))
+                  throw new Error('admin authentication required');
+                const rawSettings = params.settings && typeof params.settings === 'object'
+                  ? params.settings as Record<string, unknown>
+                  : params;
+                const nextSettings = normalizeBuildingGenerationSettings({
+                  ...store.data.buildingGenerationSettings,
+                  ...rawSettings,
+                });
+                store.data.buildingGenerationSettings = nextSettings;
+                result = { buildingGenerationSettings: nextSettings };
+                break;
+              }
+              case 'getProceduralGenerationConfig':
+                result = { proceduralGeneration: store.data.proceduralGeneration };
+                break;
+              case 'setProceduralGenerationConfig': {
+                if (!isAdmin(ws as WSWebSocket))
+                  throw new Error('admin authentication required');
+                const rawConfig = params.config && typeof params.config === 'object'
+                  ? params.config
+                  : params;
+                const nextConfig = normalizeProceduralGenerationConfig(rawConfig);
+                store.data.proceduralGeneration = nextConfig;
+                result = { proceduralGeneration: nextConfig };
+                break;
+              }
               default:
                 throw new Error(`unknown method: ${method}`);
             }
@@ -789,6 +873,35 @@ export async function setupServer(wss: WebSocketServer) {
 
           deleteProp(propPath as Path<SerializableORSAppDataType>);
 
+          messageEmitter.isInvalidMessage = false;
+          break;
+        }
+        case MessageCode.FROM_CLIENT_PROCEDURAL_JOB_REQUEST: {
+          const request = value as { procedure?: unknown; options?: unknown } | undefined;
+          const procedure = typeof request?.procedure === "string" ? request.procedure : "";
+          if (!procedure) break;
+
+          if (!isAdmin(ws as WSWebSocket)) {
+            send(ws, MessageCode.FROM_SERVER_PROCEDURAL_JOB_STATE, {
+              ...getCurrentProceduralJobState(),
+              status: "failed",
+              message: "手続き型データの実行には管理者モードが必要です",
+              error: "admin authentication required",
+            });
+            messageEmitter.isInvalidMessage = false;
+            break;
+          }
+
+          try {
+            runProceduralJob(procedure, resolveProceduralOptions(procedure, request?.options));
+          } catch (error) {
+            send(ws, MessageCode.FROM_SERVER_PROCEDURAL_JOB_STATE, {
+              ...getCurrentProceduralJobState(),
+              status: "failed",
+              message: error instanceof Error ? error.message : String(error),
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
           messageEmitter.isInvalidMessage = false;
           break;
         }
@@ -860,10 +973,18 @@ export async function setupServer(wss: WebSocketServer) {
 
   messageEmitter.on('message', onMessage);
 
+  const unsubscribeProceduralJob = subscribeProceduralJobState(state => {
+    wss.clients.forEach(client => {
+      if (isMcpClient(client)) return;
+      send(client, MessageCode.FROM_SERVER_PROCEDURAL_JOB_STATE, state);
+    });
+  });
+
   wss.on('close', () => {
     clearInterval(timer);
 
     unsubscribe();
+    unsubscribeProceduralJob();
     messageEmitter.off('message', onMessage);
 
     authenticatedClients.clear();

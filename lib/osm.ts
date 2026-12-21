@@ -110,7 +110,7 @@ export type OsmQueryPreset = {
 export const osmQueryPresets: OsmQueryPreset[] = [
   {
     id: 'railway',
-    name: '鉄道 (線路・駅・プラットフォーム)',
+    name: '鉄道 (線路・駅・プラットホーム)',
     filter: [
       'way["railway"]({{bbox}});',
       'node["railway"]({{bbox}});',
@@ -124,7 +124,7 @@ export const osmQueryPresets: OsmQueryPreset[] = [
   },
   {
     id: 'station',
-    name: '駅・プラットフォームのみ',
+    name: '駅・プラットホームのみ',
     filter: [
       'node["railway"="station"]({{bbox}});',
       'way["railway"="platform"]({{bbox}});',

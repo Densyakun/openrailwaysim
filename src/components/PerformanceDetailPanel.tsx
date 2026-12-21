@@ -40,7 +40,7 @@ export default function PerformanceDetailPanel() {
   }}>
     <Stack spacing={0.5}>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold' }}>
-        <span>Performance</span>
+        <span>Performance (2s)</span>
         <span>{formatNumber(fps)} FPS</span>
       </Box>
       <div>Frame interval: {formatNumber(frameIntervalMs)} ms</div>

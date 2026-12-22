@@ -1,4 +1,4 @@
-﻿import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { deserialize, trackTypeId } from "@/lib/game";
 import type { SerializableTrack } from "@/lib/tracks";
 import { connectTwoTracks, getPosition } from "@/lib/tracks";

@@ -1,4 +1,5 @@
-﻿// 蝓ｺ貅也ｷ壼ｽ｢縺九ｉ隍・ｷ壹・隍・・ｷ壹・繝ｬ繝ｼ繝ｳ霆碁％繧堤函謌舌☆繧・// 蛹ｺ髢薙ユ繝ｳ繝励Ξ繝ｼ繝医→謇句虚蛻ｶ邏・°繧画ｨｪ繧ｪ繝輔そ繝・ヨ繧呈ｱｺ繧√∫ｶ吶℃逶ｮ繧呈､懆ｨｼ縺吶ｋ
+// 基準線形から複線・複々線のレーン軌道を生成する
+// 区間テンプレートと手動制約から横オフセットを決め、継ぎ目を検証する
 import * as THREE from "three";
 import type { Position } from "geojson";
 import { deserialize, trackTypeId } from "../lib/game";
@@ -16,15 +17,15 @@ export type LaneOffsetSign = 1 | -1 | "auto";
 
 export type TrackLaneDefinition = {
   id: string;
-  /** 霆碁％ID縺ｮ謗･鬆ｭ霎槭ら怐逡･譎ゅ・蝓ｺ貅也ｷ壼ｽ｢縺ｮ謗･鬆ｭ霎・+ 繝ｬ繝ｼ繝ｳID */
+  /** 軌道IDの接頭辞。省略時は基準線形の接頭辞 + レーンID */
   idPrefix?: string;
-  /** 蝓ｺ貅也ｷ壼ｽ｢縺ｮ騾ｲ陦梧婿蜷代↓蟇ｾ縺励※縲’orward 縺ｪ繧峨◎縺ｮ縺ｾ縺ｾ縲〉everse 縺ｪ繧蛾・・↓逕滓・縺吶ｋ */
+  /** 基準線形の進行方向に対して、forward ならそのまま、reverse なら逆順に生成する */
   direction?: LaneDirection;
-  /** 繝・Φ繝励Ξ繝ｼ繝医↓繧ｪ繝輔そ繝・ヨ縺後↑縺・ｴ蜷医・譌｢螳壼､ */
+  /** テンプレートにオフセットがない場合の既定値 */
   defaultOffset?: number;
-  /** 豁｣縺ｮ繧ｪ繝輔そ繝・ヨ縺ｯ蝓ｺ貅也ｷ壼ｽ｢縺ｮ蟾ｦ蛛ｴ縲Ｂuto 縺ｮ蝣ｴ蜷医・ autoSignTargets 縺ｨ豈碑ｼ・＠縺ｦ豎ｺ繧√ｋ */
+  /** 正のオフセットは基準線形の左側。auto の場合は autoSignTargets と比較して決める */
   offsetSign?: LaneOffsetSign;
-  /** auto 縺ｮ縺ｨ縺阪√％縺ｮ繝ｪ繝ｬ繝ｼ繧ｷ繝ｧ繝ｳ縺ｮ蠎ｧ讓吶↓霑代＞蛛ｴ繧帝∈縺ｶ */
+  /** auto のとき、このリレーションの座標に近い側を選ぶ */
   alignToRelationIndex?: number;
 };
 
@@ -36,22 +37,22 @@ export type TrackLayoutSection = {
   from: number | string;
   to: number | string;
   template: string;
-  /** 蛹ｺ髢馴幕蟋句・縺ｮ繧ｪ繝輔そ繝・ヨ螟牙喧髟ｷ */
+  /** 区間開始側のオフセット変化長 */
   transitionIn?: number;
-  /** 蛹ｺ髢鍋ｵゆｺ・・縺ｮ繧ｪ繝輔そ繝・ヨ螟牙喧髟ｷ */
+  /** 区間終了側のオフセット変化長 */
   transitionOut?: number;
 };
 
 export type TrackLayoutDefinition = {
-  /** 蝓ｺ貅悶↓縺吶ｋ alignments 縺ｮ繧､繝ｳ繝・ャ繧ｯ繧ｹ */
+  /** 基準にする alignments のインデックス */
   reference?: number;
   lanes: TrackLaneDefinition[];
   defaultTemplate: string;
   templates: { [templateId: string]: TrackLayoutTemplate };
   sections?: TrackLayoutSection[];
-  /** 蛹ｺ髢灘｢・阜縺ｮ譌｢螳壹・繧ｪ繝輔そ繝・ヨ螟牙喧髟ｷ */
+  /** 区間境界の既定のオフセット変化長 */
   transitionLength?: number;
-  /** 繝・Φ繝励Ξ繝ｼ繝医↓繧ゅΞ繝ｼ繝ｳ縺ｫ繧ゅが繝輔そ繝・ヨ縺後↑縺・ｴ蜷医・譌｢螳壼､ */
+  /** テンプレートにもレーンにもオフセットがない場合の既定値 */
   defaultOffset?: number;
 };
 
@@ -96,7 +97,7 @@ export type BuildLaneAlignmentsOptions = {
   alignmentOptions: Omit<LineAlignmentOptions, "originCoordinate" | "closed">;
   closed?: boolean;
   sampleInterval?: number;
-  /** lane.offsetSign 縺・auto 縺ｮ縺ｨ縺阪↓豈碑ｼ・☆繧句ｺｧ讓・*/
+  /** lane.offsetSign が auto のときに比較する座標 */
   autoSignTargets?: { [laneId: string]: Position[] };
 };
 
@@ -148,7 +149,8 @@ function getTemplateOffset(
 }
 
 /**
- * "tokyo+120" / "shinjuku-80" 縺ｮ繧医≧縺ｪ鬧・渕貅悶・繧ｭ繝ｭ遞九ｒ隗｣豎ｺ縺吶ｋ縲・ */
+ * "tokyo+120" / "shinjuku-80" のような駅基準のキロ程を解決する。
+ */
 export function parseChainage(
   value: number | string,
   stationChainages: { [stationId: string]: number },
@@ -331,7 +333,9 @@ function buildOffsetBoundaries(regions: OffsetRegion[], totalLength: number, clo
 }
 
 /**
- * 繧ｭ繝ｭ遞九°繧峨Ξ繝ｼ繝ｳ縺ｮ讓ｪ繧ｪ繝輔そ繝・ヨ繧定ｿ斐☆髢｢謨ｰ繧剃ｽ懊ｋ縲・ * 蛹ｺ髢灘｢・阜縺ｧ縺ｯ transitionIn / transitionOut 縺ｮ遽・峇縺ｧ貊代ｉ縺九↓陬憺俣縺吶ｋ縲・ */
+ * キロ程からレーンの横オフセットを返す関数を作る。
+ * 区間境界では transitionIn / transitionOut の範囲で滑らかに補間する。
+ */
 export function createLaneOffsetSampler(options: {
   layout: TrackLayoutDefinition;
   sections: ResolvedTrackLayoutSection[];
@@ -385,7 +389,9 @@ export function createLaneOffsetSampler(options: {
 }
 
 /**
- * 蝓ｺ貅冶ｻ碁％繝√ぉ繝ｼ繝ｳ繧剃ｸ螳夐俣髫斐〒繧ｵ繝ｳ繝励Μ繝ｳ繧ｰ縺吶ｋ縲・ * position 縺ｯ originCoordinate 繧貞渕貅悶↓縺励◆繝ｭ繝ｼ繧ｫ繝ｫ蠎ｧ讓吶・ */
+ * 基準軌道チェーンを一定間隔でサンプリングする。
+ * position は originCoordinate を基準にしたローカル座標。
+ */
 export function sampleReferenceTrackChain(
   trackIds: string[],
   tracks: { [trackId: string]: SerializableTrack },
@@ -534,7 +540,8 @@ export function buildLaneCoordinates(options: {
 }
 
 /**
- * 蝓ｺ貅也ｷ壼ｽ｢縺九ｉ繝ｬ繝ｼ繝ｳ縺斐→縺ｮ霆碁％繧堤函謌舌☆繧九・ */
+ * 基準線形からレーンごとの軌道を生成する。
+ */
 export function buildLaneAlignments(options: BuildLaneAlignmentsOptions) {
   const totalLength = getTrackChainLength(options.referenceTrackIds, options.referenceTracks);
   const sections = resolveTrackLayoutSections(
@@ -623,7 +630,10 @@ function headingToDirection(heading: number) {
 }
 
 /**
- * 荳ｸ繧∬ｪ､蟾ｮ縺ｪ縺ｩ縺ｧ逕溘§縺溯ｻ碁％繝√ぉ繝ｼ繝ｳ縺ｮ邯吶℃逶ｮ繧偵∝燕縺ｮ霆碁％縺ｮ邨らせ縺ｫ谺｡縺ｮ霆碁％縺ｮ蟋狗せ繧・ * 蜷医ｏ縺帙ｋ縺薙→縺ｧ菫ｮ豁｣縺吶ｋ縲よ峇邱壹・邱ｩ蜥梧峇邱壹・蜑帑ｽ鍋ｧｻ蜍輔☆繧九□縺代↑縺ｮ縺ｧ蠖｢迥ｶ縺ｯ菫昴◆繧後ｋ縲・ * 髢牙粋繝ｫ繝ｼ繝励〒縺ｯ菴咲ｽｮ陬懈ｭ｣縺御ｸ蜻ｨ蛻・塘遨阪☆繧九◆繧√√％縺ｮ髢｢謨ｰ縺ｯ菴ｿ繧上↑縺・・ */
+ * 丸め誤差などで生じた軌道チェーンの継ぎ目を、前の軌道の終点に次の軌道の始点を
+ * 合わせることで修正する。曲線・緩和曲線は剛体移動するだけなので形状は保たれる。
+ * 閉合ループでは位置補正が一周分蓄積するため、この関数は使わない。
+ */
 export function snapTrackChainSeams(
   trackIds: string[],
   tracks: { [trackId: string]: SerializableTrack },
@@ -645,7 +655,9 @@ export function snapTrackChainSeams(
 }
 
 /**
- * 霆碁％繝√ぉ繝ｼ繝ｳ縺ｮ邯吶℃逶ｮ繧呈､懆ｨｼ縺吶ｋ縲・ * 菴咲ｽｮ繝ｻ謗･邱壹′縺壹ｌ縺ｦ縺・ｋ蝣ｴ蜷医ｄ縲∬ｫ也炊謗･邯壹′險ｭ螳壹＆繧後※縺・↑縺・ｴ蜷医ｒ霑斐☆縲・ */
+ * 軌道チェーンの継ぎ目を検証する。
+ * 位置・接線がずれている場合や、論理接続が設定されていない場合を返す。
+ */
 export function validateTrackChainSeams(
   trackIds: string[],
   tracks: { [trackId: string]: SerializableTrack },

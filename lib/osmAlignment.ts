@@ -1,13 +1,13 @@
 // OSM の LineString から、直線・緩和曲線・円曲線で構成される軌道を作成する
 import * as THREE from "three";
 import type { Position } from "geojson";
-import { deserialize, trackTypeId } from "../lib/game";
+import { deserialize, trackTypeId } from "./game";
 import {
   applyTransitionCurveToSerializableTrack, connectTwoTracks, createTransitionCurve,
   getPosition, getTransitionCurveData,
-} from "../lib/tracks";
-import type { SerializableTrack, SerializableTransitionCurve, Track, TrackModel, TransitionCurve } from "../lib/tracks";
-import { getRelativePosition } from "../lib/gis";
+} from "./tracks";
+import type { SerializableTrack, SerializableTransitionCurve, Track, TrackModel, TransitionCurve } from "./tracks";
+import { getRelativePosition } from "./gis";
 
 export type LineAlignmentOptions = {
   originCoordinate: Position;

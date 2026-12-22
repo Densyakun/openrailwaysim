@@ -1,5 +1,5 @@
-﻿// 鬧・・霍ｯ邱壹・霆贋ｸ｡縺ｮ蛻晄悄繧ｻ繝ｼ繝悶ョ繝ｼ繧ｿ繧堤函謌舌☆繧・
-// 菴ｿ縺・婿: npm run generate:saves
+// 駅・路線・車両の初期セーブデータを生成する
+// 使い方: npm run generate:saves
 import "dotenv/config";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -92,124 +92,124 @@ function station(
 }
 
 const stations = {
-  shinjuku: station("shinjuku", "譁ｰ螳ｿ鬧・, 139.7006, 35.6896, { railway: "station" }),
-  chofu: station("chofu", "隱ｿ蟶・ｧ・, 139.5840, 35.6518, { railway: "station" }),
-  hiroshimaEkimae: station("hiroshima-ekimae", "蠎・ｳｶ鬧・●逡吝ｴ", 132.4757, 34.3975, {
+  shinjuku: station("shinjuku", "新宿駅", 139.7006, 35.6896, { railway: "station" }),
+  chofu: station("chofu", "調布駅", 139.5840, 35.6518, { railway: "station" }),
+  hiroshimaEkimae: station("hiroshima-ekimae", "広島駅停留場", 132.4757, 34.3975, {
     railway: "tram_stop",
     public_transport: "platform",
   }),
 };
 
 const yamanoteStations: Station[] = [
-  station("tokyo", "譚ｱ莠ｬ鬧・, 139.7671, 35.6812),
-  station("kanda", "逾樒伐鬧・, 139.7709, 35.6918),
-  station("akihabara", "遘玖痩蜴滄ｧ・, 139.7731, 35.6984),
-  station("ueno", "荳企㍽鬧・, 139.7773, 35.7138),
-  station("nippori", "譌･證ｮ驥碁ｧ・, 139.7709, 35.7277),
-  station("tabata", "逕ｰ遶ｯ鬧・, 139.7609, 35.7382),
-  station("komagome", "鬧定ｾｼ鬧・, 139.7470, 35.7365),
-  station("sugamo", "蟾｣魘ｨ鬧・, 139.7394, 35.7334),
-  station("otsuka", "螟ｧ蝪夐ｧ・, 139.7286, 35.7313),
-  station("ikebukuro", "豎陲矩ｧ・, 139.7109, 35.7295),
-  station("mejiro", "逶ｮ逋ｽ鬧・, 139.7065, 35.7213),
-  station("takadanobaba", "鬮倡伐鬥ｬ蝣ｴ鬧・, 139.7038, 35.7126),
-  station("shin-okubo", "譁ｰ螟ｧ荵・ｿ晞ｧ・, 139.7000, 35.7013),
+  station("tokyo", "東京駅", 139.7671, 35.6812),
+  station("kanda", "神田駅", 139.7709, 35.6918),
+  station("akihabara", "秋葉原駅", 139.7731, 35.6984),
+  station("ueno", "上野駅", 139.7773, 35.7138),
+  station("nippori", "日暮里駅", 139.7709, 35.7277),
+  station("tabata", "田端駅", 139.7609, 35.7382),
+  station("komagome", "駒込駅", 139.7470, 35.7365),
+  station("sugamo", "巣鴨駅", 139.7394, 35.7334),
+  station("otsuka", "大塚駅", 139.7286, 35.7313),
+  station("ikebukuro", "池袋駅", 139.7109, 35.7295),
+  station("mejiro", "目白駅", 139.7065, 35.7213),
+  station("takadanobaba", "高田馬場駅", 139.7038, 35.7126),
+  station("shin-okubo", "新大久保駅", 139.7000, 35.7013),
   stations.shinjuku,
-  station("yoyogi", "莉｣縲・惠鬧・, 139.7020, 35.6830),
-  station("harajuku", "蜴溷ｮｿ鬧・, 139.7027, 35.6702),
-  station("shibuya", "貂玖ｰｷ鬧・, 139.7016, 35.6580),
-  station("ebisu", "諱ｵ豈泌ｯｿ鬧・, 139.7101, 35.6467),
-  station("meguro", "逶ｮ鮟帝ｧ・, 139.7158, 35.6339),
-  station("gotanda", "莠泌渚逕ｰ鬧・, 139.7234, 35.6264),
-  station("osaki", "螟ｧ蟠朱ｧ・, 139.7286, 35.6197),
-  station("shinagawa", "蜩∝ｷ晞ｧ・, 139.7387, 35.6285),
-  station("tamachi", "逕ｰ逕ｺ鬧・, 139.7476, 35.6457),
-  station("hamamatsucho", "豬懈收逕ｺ鬧・, 139.7568, 35.6556),
-  station("shimbashi", "譁ｰ讖矩ｧ・, 139.7586, 35.6663),
-  station("yurakucho", "譛画･ｽ逕ｺ鬧・, 139.7634, 35.6751),
-  station("tokyo", "譚ｱ莠ｬ鬧・, 139.7671, 35.6812),
+  station("yoyogi", "代々木駅", 139.7020, 35.6830),
+  station("harajuku", "原宿駅", 139.7027, 35.6702),
+  station("shibuya", "渋谷駅", 139.7016, 35.6580),
+  station("ebisu", "恵比寿駅", 139.7101, 35.6467),
+  station("meguro", "目黒駅", 139.7158, 35.6339),
+  station("gotanda", "五反田駅", 139.7234, 35.6264),
+  station("osaki", "大崎駅", 139.7286, 35.6197),
+  station("shinagawa", "品川駅", 139.7387, 35.6285),
+  station("tamachi", "田町駅", 139.7476, 35.6457),
+  station("hamamatsucho", "浜松町駅", 139.7568, 35.6556),
+  station("shimbashi", "新橋駅", 139.7586, 35.6663),
+  station("yurakucho", "有楽町駅", 139.7634, 35.6751),
+  station("tokyo", "東京駅", 139.7671, 35.6812),
 ];
 
 const keioStations: Station[] = [
   stations.shinjuku,
-  station("sasazuka", "隨ｹ蝪夐ｧ・, 139.6672, 35.6738),
-  station("meidaimae", "譏主､ｧ蜑埼ｧ・, 139.6505, 35.6686),
+  station("sasazuka", "笹塚駅", 139.6672, 35.6738),
+  station("meidaimae", "明大前駅", 139.6505, 35.6686),
   stations.chofu,
-  station("fuchu", "蠎應ｸｭ鬧・, 139.4808, 35.6722),
-  station("bubaigawara", "蛻・肴ｲｳ蜴滄ｧ・, 139.4685, 35.6688),
-  station("seisekisakuragaoka", "閨冶ｹ滓｡懊Ω荳倬ｧ・, 139.4471, 35.6507),
-  station("takahatafudo", "鬮伜ｹ｡荳榊虚鬧・, 139.4129, 35.6614),
-  station("kitano", "蛹鈴㍽鬧・, 139.3985, 35.6444),
-  station("keio-hachioji", "莠ｬ邇句・邇句ｭ宣ｧ・, 139.3448, 35.6584),
+  station("fuchu", "府中駅", 139.4808, 35.6722),
+  station("bubaigawara", "分倍河原駅", 139.4685, 35.6688),
+  station("seisekisakuragaoka", "聖蹟桜ヶ丘駅", 139.4471, 35.6507),
+  station("takahatafudo", "高幡不動駅", 139.4129, 35.6614),
+  station("kitano", "北野駅", 139.3985, 35.6444),
+  station("keio-hachioji", "京王八王子駅", 139.3448, 35.6584),
 ];
 
 const chikuhiStations: Station[] = [
-  station("meinohama", "蟋ｪ豬憺ｧ・, 130.3220, 33.5830),
-  station("kyudai-gakken-toshi", "荵晏､ｧ蟄ｦ遐秘・蟶るｧ・, 130.2680, 33.5680),
-  station("shusenji", "蜻ｨ闊ｹ蟇ｺ鬧・, 130.2500, 33.5660),
-  station("chikuzen-maebaru", "遲大燕蜑榊次鬧・, 130.1980, 33.5570),
-  station("misakigaoka", "鄒主調縺御ｸ倬ｧ・, 130.1830, 33.5430),
-  station("kaburi", "蜉蟶・㈹鬧・, 130.1680, 33.5380),
-  station("ikisan", "荳雋ｴ螻ｱ鬧・, 130.1530, 33.5320),
-  station("chikuzen-fukae", "遲大燕豺ｱ豎滄ｧ・, 130.1370, 33.5260),
-  station("dairi", "螟ｧ蜈･鬧・, 130.1210, 33.5140),
-  station("fukuyoshi", "遖丞翠鬧・, 130.1050, 33.5010),
-  station("shikaka", "鮖ｿ螳ｶ鬧・, 130.0900, 33.4870),
-  station("hamasaki", "豬懷ｴ朱ｧ・, 130.0750, 33.4730),
-  station("nijinomatsubara", "陌ｹ繝取收蜴滄ｧ・, 130.0600, 33.4590),
-  station("higashi-karatsu", "譚ｱ蜚先ｴ･鬧・, 130.0450, 33.4490),
-  station("watada", "蜥悟､夂伐鬧・, 130.0350, 33.4420),
-  station("karatsu", "蜚先ｴ･鬧・, 129.9680, 33.4460),
-  station("nishi-karatsu", "隘ｿ蜚先ｴ･鬧・, 129.9550, 33.4580),
+  station("meinohama", "姪浜駅", 130.3220, 33.5830),
+  station("kyudai-gakken-toshi", "九大学研都市駅", 130.2680, 33.5680),
+  station("shusenji", "周船寺駅", 130.2500, 33.5660),
+  station("chikuzen-maebaru", "筑前前原駅", 130.1980, 33.5570),
+  station("misakigaoka", "美咲が丘駅", 130.1830, 33.5430),
+  station("kaburi", "加布里駅", 130.1680, 33.5380),
+  station("ikisan", "一貴山駅", 130.1530, 33.5320),
+  station("chikuzen-fukae", "筑前深江駅", 130.1370, 33.5260),
+  station("dairi", "大入駅", 130.1210, 33.5140),
+  station("fukuyoshi", "福吉駅", 130.1050, 33.5010),
+  station("shikaka", "鹿家駅", 130.0900, 33.4870),
+  station("hamasaki", "浜崎駅", 130.0750, 33.4730),
+  station("nijinomatsubara", "虹ノ松原駅", 130.0600, 33.4590),
+  station("higashi-karatsu", "東唐津駅", 130.0450, 33.4490),
+  station("watada", "和多田駅", 130.0350, 33.4420),
+  station("karatsu", "唐津駅", 129.9680, 33.4460),
+  station("nishi-karatsu", "西唐津駅", 129.9550, 33.4580),
 ];
 
 const tsukubaExpressStations: Station[] = [
-  station("akihabara", "遘玖痩蜴滄ｧ・, 139.7731, 35.6984),
-  station("shin-okachimachi", "譁ｰ蠕｡蠕堤伴鬧・, 139.7800, 35.7070),
-  station("asakusa", "豬・拷鬧・, 139.7920, 35.7140),
-  station("minami-senju", "蜊怜鴻菴城ｧ・, 139.7990, 35.7330),
-  station("kita-senju", "蛹怜鴻菴城ｧ・, 139.8050, 35.7490),
-  station("aoi", "髱剃ｺ暮ｧ・, 139.8080, 35.7620),
-  station("rokucho", "蜈ｭ逕ｺ鬧・, 139.8120, 35.7700),
-  station("yashio", "蜈ｫ貎ｮ鬧・, 139.8320, 35.8200),
-  station("misato-chuo", "荳蛾・荳ｭ螟ｮ鬧・, 139.8700, 35.8400),
-  station("minami-nagareyama", "蜊玲ｵ∝ｱｱ鬧・, 139.9000, 35.8500),
-  station("nagareyama-centralpark", "豬∝ｱｱ繧ｻ繝ｳ繝医Λ繝ｫ繝代・繧ｯ鬧・, 139.9200, 35.8600),
-  station("nagareyama-otakanomori", "豬∝ｱｱ縺翫♀縺溘°縺ｮ譽ｮ鬧・, 139.9400, 35.8700),
-  station("kashiwanoha-campus", "譟上・闡峨く繝｣繝ｳ繝代せ鬧・, 139.9500, 35.8900),
-  station("kashiwatanaka", "譟上◆縺ｪ縺矩ｧ・, 139.9600, 35.9100),
-  station("moriya", "螳郁ｰｷ鬧・, 139.9800, 35.9500),
-  station("miraidaira", "縺ｿ繧峨＞蟷ｳ鬧・, 140.0000, 35.9900),
-  station("midorino", "縺ｿ縺ｩ繧翫・鬧・, 140.0200, 36.0200),
-  station("banpakukinenkoen", "荳・忽險伜ｿｵ蜈ｬ蝨帝ｧ・, 140.0400, 36.0500),
-  station("kenkyugakuen", "遐皮ｩｶ蟄ｦ蝨帝ｧ・, 140.0600, 36.0700),
-  station("tsukuba", "縺､縺上・鬧・, 140.1110, 36.0830),
+  station("akihabara", "秋葉原駅", 139.7731, 35.6984),
+  station("shin-okachimachi", "新御徒町駅", 139.7800, 35.7070),
+  station("asakusa", "浅草駅", 139.7920, 35.7140),
+  station("minami-senju", "南千住駅", 139.7990, 35.7330),
+  station("kita-senju", "北千住駅", 139.8050, 35.7490),
+  station("aoi", "青井駅", 139.8080, 35.7620),
+  station("rokucho", "六町駅", 139.8120, 35.7700),
+  station("yashio", "八潮駅", 139.8320, 35.8200),
+  station("misato-chuo", "三郷中央駅", 139.8700, 35.8400),
+  station("minami-nagareyama", "南流山駅", 139.9000, 35.8500),
+  station("nagareyama-centralpark", "流山セントラルパーク駅", 139.9200, 35.8600),
+  station("nagareyama-otakanomori", "流山おおたかの森駅", 139.9400, 35.8700),
+  station("kashiwanoha-campus", "柏の葉キャンパス駅", 139.9500, 35.8900),
+  station("kashiwatanaka", "柏たなか駅", 139.9600, 35.9100),
+  station("moriya", "守谷駅", 139.9800, 35.9500),
+  station("miraidaira", "みらい平駅", 140.0000, 35.9900),
+  station("midorino", "みどりの駅", 140.0200, 36.0200),
+  station("banpakukinenkoen", "万博記念公園駅", 140.0400, 36.0500),
+  station("kenkyugakuen", "研究学園駅", 140.0600, 36.0700),
+  station("tsukuba", "つくば駅", 140.1110, 36.0830),
 ];
 
 const hiroshimaTramStations: Station[] = [
   stations.hiroshimaEkimae,
-  station("gingamachi", "驫螻ｱ逕ｺ蛛懃蕗蝣ｴ", 132.4680, 34.3930),
-  station("ebisucho", "閭｡逕ｺ蛛懃蕗蝣ｴ", 132.4650, 34.3920),
-  station("hatchobori", "蜈ｫ荳∝蛛懃蕗蝣ｴ", 132.4630, 34.3930),
-  station("tatemachi", "遶狗伴蛛懃蕗蝣ｴ", 132.4610, 34.3930),
-  station("kamiyacho-higashi", "邏吝ｱ狗伴譚ｱ蛛懃蕗蝣ｴ", 132.4590, 34.3940),
-  station("kamiyacho-nishi", "邏吝ｱ狗伴隘ｿ蛛懃蕗蝣ｴ", 132.4570, 34.3945),
-  station("genbaku-dome-mae", "蜴溽・繝峨・繝蜑榊●逡吝ｴ", 132.4540, 34.3950),
-  station("honkawacho", "譛ｬ蟾晉伴蛛懃蕗蝣ｴ", 132.4510, 34.3960),
-  station("tokaichimachi", "蜊∵律蟶ら伴蛛懃蕗蝣ｴ", 132.4480, 34.3970),
-  station("dobashi", "蝨滓ｩ句●逡吝ｴ", 132.4450, 34.3980),
-  station("koamicho", "蟆冗ｶｲ逕ｺ蛛懃蕗蝣ｴ", 132.4420, 34.3990),
-  station("tenmacho", "螟ｩ貅逕ｺ蛛懃蕗蝣ｴ", 132.4390, 34.4000),
-  station("kanonmachi", "隕ｳ髻ｳ逕ｺ蛛懃蕗蝣ｴ", 132.4360, 34.4010),
-  station("nishi-kanonmachi", "隘ｿ隕ｳ髻ｳ逕ｺ蛛懃蕗蝣ｴ", 132.4330, 34.4020),
-  station("fukushimacho", "遖丞ｳｶ逕ｺ蛛懃蕗蝣ｴ", 132.4300, 34.4030),
-  station("hiroden-nishi-hiroshima", "蠎・崕隘ｿ蠎・ｳｶ蛛懃蕗蝣ｴ", 132.4270, 34.4040),
+  station("gingamachi", "銀山町停留場", 132.4680, 34.3930),
+  station("ebisucho", "胡町停留場", 132.4650, 34.3920),
+  station("hatchobori", "八丁堀停留場", 132.4630, 34.3930),
+  station("tatemachi", "立町停留場", 132.4610, 34.3930),
+  station("kamiyacho-higashi", "紙屋町東停留場", 132.4590, 34.3940),
+  station("kamiyacho-nishi", "紙屋町西停留場", 132.4570, 34.3945),
+  station("genbaku-dome-mae", "原爆ドーム前停留場", 132.4540, 34.3950),
+  station("honkawacho", "本川町停留場", 132.4510, 34.3960),
+  station("tokaichimachi", "十日市町停留場", 132.4480, 34.3970),
+  station("dobashi", "土橋停留場", 132.4450, 34.3980),
+  station("koamicho", "小網町停留場", 132.4420, 34.3990),
+  station("tenmacho", "天満町停留場", 132.4390, 34.4000),
+  station("kanonmachi", "観音町停留場", 132.4360, 34.4010),
+  station("nishi-kanonmachi", "西観音町停留場", 132.4330, 34.4020),
+  station("fukushimacho", "福島町停留場", 132.4300, 34.4030),
+  station("hiroden-nishi-hiroshima", "広電西広島停留場", 132.4270, 34.4040),
 ];
 
 const trainDefinitions: TrainDefinition[] = [
   {
     id: "E217",
-    name: "E217邉ｻ",
+    name: "E217系",
     cars: 11,
     carFormat: {
       carLength: 20,
@@ -222,7 +222,7 @@ const trainDefinitions: TrainDefinition[] = [
   },
   {
     id: "M250",
-    name: "M250邉ｻ",
+    name: "M250系",
     cars: 16,
     carFormat: {
       carLength: 20,
@@ -235,7 +235,7 @@ const trainDefinitions: TrainDefinition[] = [
   },
   {
     id: "EH800",
-    name: "EH800蠖｢",
+    name: "EH800形",
     cars: 1,
     carFormat: {
       carLength: 25,
@@ -251,14 +251,14 @@ const trainDefinitions: TrainDefinition[] = [
 const lines: LineDefinition[] = [
   {
     id: "yamanote",
-    name: "螻ｱ謇狗ｷ・,
+    name: "山手線",
     stations: yamanoteStations,
     trainIds: ["E217"],
     gauge: 1067,
     designSpeedKmh: 90,
     loop: true,
     osm: {
-      nameRegex: "螻ｱ謇狗ｷ・,
+      nameRegex: "山手線",
       routeRegex: "train",
       bbox: [35.55, 139.60, 35.85, 139.90],
     },
@@ -291,13 +291,13 @@ const lines: LineDefinition[] = [
   },
   {
     id: "keio",
-    name: "莠ｬ邇狗ｷ夂ｳｻ邨ｱ",
+    name: "京王線系統",
     stations: keioStations,
     trainIds: ["M250"],
     gauge: 1372,
     designSpeedKmh: 110,
     osm: {
-      nameRegex: "莠ｬ邇狗ｷ・,
+      nameRegex: "京王線",
       routeRegex: "train",
       bbox: [35.60, 139.28, 35.75, 139.75],
     },
@@ -306,13 +306,13 @@ const lines: LineDefinition[] = [
   },
   {
     id: "chikuhi",
-    name: "遲題ぇ邱・,
+    name: "筑肥線",
     stations: chikuhiStations,
     trainIds: ["EH800"],
     gauge: 1067,
     designSpeedKmh: 85,
     osm: {
-      nameRegex: "遲題ぇ邱・,
+      nameRegex: "筑肥線",
       routeRegex: "train",
       bbox: [33.35, 129.90, 33.65, 130.40],
     },
@@ -321,13 +321,13 @@ const lines: LineDefinition[] = [
   },
   {
     id: "tsukuba-express",
-    name: "縺､縺上・繧ｨ繧ｯ繧ｹ繝励Ξ繧ｹ",
+    name: "つくばエクスプレス",
     stations: tsukubaExpressStations,
     trainIds: ["E217"],
     gauge: 1067,
     designSpeedKmh: 130,
     osm: {
-      nameRegex: "縺､縺上・繧ｨ繧ｯ繧ｹ繝励Ξ繧ｹ",
+      nameRegex: "つくばエクスプレス",
       routeRegex: "train",
       bbox: [35.65, 139.70, 36.15, 140.15],
     },
@@ -336,13 +336,13 @@ const lines: LineDefinition[] = [
   },
   {
     id: "hiroshima-tram",
-    name: "蠎・ｳｶ髮ｻ驩・ｼ郁ｻ碁％邱夲ｼ・,
+    name: "広島電鉄（軌道線）",
     stations: hiroshimaTramStations,
     trainIds: [],
     gauge: 1435,
     designSpeedKmh: 40,
     osm: {
-      nameRegex: "蠎・ｳｶ髮ｻ驩・,
+      nameRegex: "広島電鉄",
       routeRegex: "tram|light_rail",
       bbox: [34.30, 132.35, 34.50, 132.55],
     },
@@ -463,7 +463,7 @@ function removePolylineLoops(coordinates: Position[]) {
         continue;
       }
 
-      // 迺ｰ迥ｶ霍ｯ邱壹・髢牙粋轤ｹ縺ｯ谿九☆
+      // 環状路線の閉合点は残す
       if (index === result.length - 1 && previousIndex === 0) continue;
 
       result.splice(previousIndex + 1, index - previousIndex);
@@ -497,7 +497,7 @@ function removePolylineSpikes(coordinates: Position[]) {
         incoming[0] * outgoing[0] + incoming[1] * outgoing[1]
       ) / (incomingLength * outgoingLength);
 
-      // 霍ｯ邱壹′蜷後§蛹ｺ髢薙ｒ謚倥ｊ霑斐＠縺ｦ縺・ｋ蝣ｴ蜷医・縲∵釜繧願ｿ斐＠轤ｹ繧帝勁蜴ｻ縺吶ｋ
+      // 路線が同じ区間を折り返している場合は、折り返し点を除去する
       if (dot < -0.9) {
         result.splice(index, 1);
         changed = true;
@@ -555,7 +555,7 @@ function assembleRelationLineString(
     .sort((a, b) => polylineLength(b) - polylineLength(a))[0];
 
   if (!best)
-    throw new Error(`OSM relation ${relation.id} 縺ｮ邱壼ｽ｢繧貞叙蠕励〒縺阪∪縺帙ｓ縺ｧ縺励◆`);
+    throw new Error(`OSM relation ${relation.id} の線形を取得できませんでした`);
 
   const rawCoordinates = best.filter((coordinate, index) =>
     index === 0
@@ -711,7 +711,7 @@ function createPlatforms(
 
     platforms[platformId] = {
       id: platformId,
-      name: `${station.name} 繝帙・繝`,
+      name: `${station.name} ホーム`,
       startLength,
       endLength,
       offset: 2.5,
@@ -903,7 +903,7 @@ function mergeOsmFeatures(osmResponses: OsmResponse[], kind: "railway" | "buildi
       const feature = osmElementToFeature(element, kind);
       if (feature?.id === undefined) return;
 
-      // OSM繝・・繧ｿ縺ｯ縺昴・縺ｾ縺ｾ蜿悶ｊ霎ｼ縺ｿ縲∫ｰ｡逡･蛹悶↓繧医ｋ邱壼ｽ｢縺ｮ蜉｣蛹悶ｒ驕ｿ縺代ｋ
+      // OSMデータはそのまま取り込み、簡略化による線形の劣化を避ける
       features.set(String(feature.id), feature);
     });
   });
@@ -1048,7 +1048,7 @@ function createSkytreeFeatures(): Feature[] {
       type: "Feature",
       id: "tokyo-skytree-base",
       properties: {
-        name: "譚ｱ莠ｬ繧ｹ繧ｫ繧､繝・Μ繝ｼ 蝓ｺ驛ｨ",
+        name: "東京スカイツリー 基部",
         building: "yes",
         "building:part": "yes",
         height: "350",
@@ -1061,7 +1061,7 @@ function createSkytreeFeatures(): Feature[] {
       type: "Feature",
       id: "tokyo-skytree-shaft",
       properties: {
-        name: "譚ｱ莠ｬ繧ｹ繧ｫ繧､繝・Μ繝ｼ 蝪碑ｺｫ",
+        name: "東京スカイツリー 塔身",
         building: "yes",
         "building:part": "yes",
         height: "634",
@@ -1251,7 +1251,7 @@ out geom;`;
   try {
     railwayResponses.push(await loadCachedOsm(surroundingRailwayCacheName, railwayQuery));
   } catch (error) {
-    console.warn(`[yamanote] 蜻ｨ霎ｺ縺ｮ邱夊ｷｯ繧貞叙蠕励〒縺阪∪縺帙ｓ縺ｧ縺励◆: ${error}`);
+    console.warn(`[yamanote] 周辺の線路を取得できませんでした: ${error}`);
   }
 
   const buildingResponses: OsmResponse[] = [];
@@ -1266,14 +1266,14 @@ out geom;`;
       try {
         buildingResponses.push(await loadCachedOsm(`yamanote-${point.id}-buildings`, query));
       } catch (error) {
-        console.warn(`[yamanote] ${point.id} 蜻ｨ霎ｺ縺ｮ蟒ｺ迚ｩ繧貞叙蠕励〒縺阪∪縺帙ｓ縺ｧ縺励◆: ${error}`);
+        console.warn(`[yamanote] ${point.id} 周辺の建物を取得できませんでした: ${error}`);
       }
     }
 
     try {
       buildingResponses.push(await loadBuildingsAlongLine(yamanoteCoordinates));
     } catch (error) {
-      console.warn(`[yamanote] 豐ｿ邱壹・蟒ｺ迚ｩ繧貞叙蠕励〒縺阪∪縺帙ｓ縺ｧ縺励◆: ${error}`);
+      console.warn(`[yamanote] 沿線の建物を取得できませんでした: ${error}`);
     }
   }
 
@@ -1344,7 +1344,7 @@ out geom;`;
         options.terrainInterval,
       );
     } catch (error) {
-      console.warn(`[yamanote] 蝨ｰ蠖｢繧貞叙蠕励〒縺阪∪縺帙ｓ縺ｧ縺励◆: ${error}`);
+      console.warn(`[yamanote] 地形を取得できませんでした: ${error}`);
     }
   }
 
@@ -1365,8 +1365,8 @@ type ConnectingLineDefinition = {
 const connectingLines: ConnectingLineDefinition[] = [
   {
     id: "chuo-rapid",
-    name: "荳ｭ螟ｮ邱壼ｿｫ騾・,
-    nameRegex: "荳ｭ螟ｮ邱壼ｿｫ騾毫荳ｭ螟ｮ邱・,
+    name: "中央線快速",
+    nameRegex: "中央線快速|中央線",
     bbox: [35.63, 139.38, 35.73, 139.75],
     start: [139.7006, 35.6896],
     end: [139.4137, 35.6984],
@@ -1375,8 +1375,8 @@ const connectingLines: ConnectingLineDefinition[] = [
   },
   {
     id: "chuo-sobu",
-    name: "荳ｭ螟ｮ繝ｻ邱乗ｭｦ邱・,
-    nameRegex: "荳ｭ螟ｮ繝ｻ邱乗ｭｦ邱嘶荳ｭ螟ｮ邱乗ｭｦ邱・,
+    name: "中央・総武線",
+    nameRegex: "中央・総武線|中央総武線",
     bbox: [35.68, 139.64, 35.72, 139.72],
     start: [139.7006, 35.6896],
     end: [139.6657, 35.7057],
@@ -1385,8 +1385,8 @@ const connectingLines: ConnectingLineDefinition[] = [
   },
   {
     id: "saikyo",
-    name: "蝓ｼ莠ｬ邱・,
-    nameRegex: "蝓ｼ莠ｬ邱・,
+    name: "埼京線",
+    nameRegex: "埼京線",
     bbox: [35.60, 139.68, 35.71, 139.74],
     start: [139.7006, 35.6896],
     end: [139.7286, 35.6197],
@@ -1395,8 +1395,8 @@ const connectingLines: ConnectingLineDefinition[] = [
   },
   {
     id: "keihin-tohoku",
-    name: "莠ｬ豬懈擲蛹礼ｷ・,
-    nameRegex: "莠ｬ豬懈擲蛹礼ｷ・,
+    name: "京浜東北線",
+    nameRegex: "京浜東北線",
     bbox: [35.61, 139.72, 35.70, 139.79],
     start: [139.7671, 35.6812],
     end: [139.7387, 35.6285],
@@ -1405,8 +1405,8 @@ const connectingLines: ConnectingLineDefinition[] = [
   },
   {
     id: "tokaido",
-    name: "譚ｱ豬ｷ驕鍋ｷ・,
-    nameRegex: "譚ｱ豬ｷ驕鍋ｷ嘶譚ｱ豬ｷ驕捺悽邱・,
+    name: "東海道線",
+    nameRegex: "東海道線|東海道本線",
     bbox: [35.61, 139.72, 35.70, 139.79],
     start: [139.7671, 35.6812],
     end: [139.7387, 35.6285],
@@ -1415,8 +1415,8 @@ const connectingLines: ConnectingLineDefinition[] = [
   },
   {
     id: "joban",
-    name: "蟶ｸ逎千ｷ・,
-    nameRegex: "蟶ｸ逎千ｷ・,
+    name: "常磐線",
+    nameRegex: "常磐線",
     bbox: [35.70, 139.75, 35.74, 139.80],
     start: [139.7773, 35.7138],
     end: [139.7709, 35.7277],
@@ -1425,8 +1425,8 @@ const connectingLines: ConnectingLineDefinition[] = [
   },
   {
     id: "keisei",
-    name: "莠ｬ謌先悽邱・,
-    nameRegex: "莠ｬ謌先悽邱・,
+    name: "京成本線",
+    nameRegex: "京成本線",
     bbox: [35.70, 139.75, 35.74, 139.80],
     start: [139.7709, 35.7277],
     end: [139.7773, 35.7138],
@@ -1490,14 +1490,14 @@ out geom;`;
 
       const relation = relations[0];
       if (!relation) {
-        console.warn(`[yamanote] 謗･邯夊ｷｯ邱・${definition.name} 縺ｮ繝ｪ繝ｬ繝ｼ繧ｷ繝ｧ繝ｳ縺瑚ｦ九▽縺九ｊ縺ｾ縺帙ｓ`);
+        console.warn(`[yamanote] 接続路線 ${definition.name} のリレーションが見つかりません`);
         continue;
       }
 
       const { coordinates } = assembleRelationLineString(relation);
       const clipped = clipLineString(coordinates, definition.start, definition.end);
       if (!clipped || clipped.length < 2) {
-        console.warn(`[yamanote] 謗･邯夊ｷｯ邱・${definition.name} 縺ｮ蛹ｺ髢薙ｒ蛻・ｊ蜃ｺ縺帙∪縺帙ｓ縺ｧ縺励◆`);
+        console.warn(`[yamanote] 接続路線 ${definition.name} の区間を切り出せませんでした`);
         continue;
       }
 
@@ -1512,9 +1512,9 @@ out geom;`;
 
       Object.assign(tracks, alignment.tracks);
       trackIds.push(...alignment.trackIds);
-      console.log(`[yamanote] 謗･邯夊ｷｯ邱・${definition.name}: ${alignment.trackIds.length} 譛ｬ`);
+      console.log(`[yamanote] 接続路線 ${definition.name}: ${alignment.trackIds.length} 本`);
     } catch (error) {
-      console.warn(`[yamanote] 謗･邯夊ｷｯ邱・${definition.name} 繧定ｿｽ蜉縺ｧ縺阪∪縺帙ｓ縺ｧ縺励◆: ${error}`);
+      console.warn(`[yamanote] 接続路線 ${definition.name} を追加できませんでした: ${error}`);
     }
   }
 
@@ -1621,7 +1621,7 @@ function applyVerticalProfileToChain(
     const zoneId = `construction-${options.constructionPrefix ?? "profile"}-${index}-${trackId}`;
     constructionZones[zoneId] = {
       id: zoneId,
-      name: `騾謌・${options.constructionPrefix ?? ""} ${index + 1}`,
+      name: `造成 ${options.constructionPrefix ?? ""} ${index + 1}`,
       trackId,
       offsetLeft: 3.5,
       offsetRight: 3.5,
@@ -1715,12 +1715,12 @@ async function main() {
 
   for (const lineDefinition of linesToGenerate) {
     const line = applyTrackGenerationSettings(lineDefinition);
-    console.log(`[${line.id}] OSM 繝・・ｽE繧ｿ繧定ｪｭ縺ｿ霎ｼ繧薙〒縺・・ｽ・ｽ縺・..`);
+    console.log(`[${line.id}] OSM チE�Eタを読み込んでぁE��ぁE..`);
 
     const osm = await loadOsmLine(line);
     const relations = getTargetRelations(osm, line);
     if (!relations.length)
-      throw new Error(`[${line.id}] OSM 縺ｮ霍ｯ邱壹Μ繝ｬ繝ｼ繧ｷ繝ｧ繝ｳ縺瑚ｦ九▽縺九ｊ縺ｾ縺帙ｓ`);
+      throw new Error(`[${line.id}] OSM の路線リレーションが見つかりません`);
 
     const isYamanote = line.id === "yamanote";
     const relationPairs: { relation: OsmElement; idPrefix: string; label: string }[] = [];
@@ -1733,17 +1733,17 @@ async function main() {
         relationPairs.push({ relation: relations[1], idPrefix: "yamanote-inner", label: "\u5185\u56de\u308a" });
     } else if (isYamanote) {
       const outer = relations.find(relation =>
-        /螟門屓繧掛Outer/i.test(`${relation.tags?.["name:ja"] ?? ""} ${relation.tags?.["name:en"] ?? ""}`)
+        /外回り|Outer/i.test(`${relation.tags?.["name:ja"] ?? ""} ${relation.tags?.["name:en"] ?? ""}`)
       ) ?? relations[0];
       const inner = relations.find(relation =>
         relation !== outer
-        && /蜀・屓繧掛Inner/i.test(`${relation.tags?.["name:ja"] ?? ""} ${relation.tags?.["name:en"] ?? ""}`)
+        && /内回り|Inner/i.test(`${relation.tags?.["name:ja"] ?? ""} ${relation.tags?.["name:en"] ?? ""}`)
       ) ?? relations.find(relation => relation !== outer);
 
       if (outer)
-        relationPairs.push({ relation: outer, idPrefix: "yamanote-outer", label: "螟門屓繧・ });
+        relationPairs.push({ relation: outer, idPrefix: "yamanote-outer", label: "外回り" });
       if (inner)
-        relationPairs.push({ relation: inner, idPrefix: "yamanote-inner", label: "蜀・屓繧・ });
+        relationPairs.push({ relation: inner, idPrefix: "yamanote-inner", label: "内回り" });
     } else {
       relationPairs.push({ relation: relations[0], idPrefix: line.id, label: "" });
     }
@@ -1755,7 +1755,7 @@ async function main() {
 
     const originCoordinate = assembledLines[0].coordinates[0];
 
-    console.log(`[${line.id}] 邱壼ｽ｢繧剃ｽ懈・縺励※縺・∪縺・.. (${(polylineLength(assembledLines[0].coordinates) / 1000).toFixed(2)} km)`);
+    console.log(`[${line.id}] 線形を作成しています... (${(polylineLength(assembledLines[0].coordinates) / 1000).toFixed(2)} km)`);
 
     const alignmentOptions = {
       originCoordinate,
@@ -1793,14 +1793,14 @@ async function main() {
       );
       if (referenceIssues.length)
         console.warn(
-          `[${line.id}] 蝓ｺ貅也ｷ壼ｽ｢ ${referenceAlignment.idPrefix} 縺ｮ邯吶℃逶ｮ ${referenceIssues.length} 莉ｶ縺ｫ隱､蟾ｮ縺後≠繧翫∪縺兪
+          `[${line.id}] 基準線形 ${referenceAlignment.idPrefix} の継ぎ目 ${referenceIssues.length} 件に誤差があります`
         );
       referenceIssues.slice(0, 5).forEach(issue => {
         console.warn(
-          `[${line.id}] 蝓ｺ貅・${issue.index}: `
-          + `菴咲ｽｮ ${issue.positionError.toFixed(4)}m, `
-          + `謗･邱・${issue.tangentError.toFixed(6)}, `
-          + `謗･邯・${issue.linked}`
+          `[${line.id}] 基準 ${issue.index}: `
+          + `位置 ${issue.positionError.toFixed(4)}m, `
+          + `接線 ${issue.tangentError.toFixed(6)}, `
+          + `接続 ${issue.linked}`
         );
       });
 
@@ -1843,7 +1843,7 @@ async function main() {
       generatedAlignments = laneAlignments.map(lane => ({
         relation: referenceAlignment.relation,
         idPrefix: lane.lane.id,
-        label: lane.lane.id === "inner" ? "蜀・屓繧・ : lane.lane.id,
+        label: lane.lane.id === "inner" ? "内回り" : lane.lane.id,
         coordinates: lane.coordinates,
         closed: line.loop ?? referenceAlignment.closed,
         alignment: lane.alignment,
@@ -1861,14 +1861,14 @@ async function main() {
         );
         if (issues.length) {
           console.warn(
-            `[${line.id}] ${assembledLine.idPrefix} 縺ｮ邯吶℃逶ｮ ${issues.length} 莉ｶ縺ｫ隱､蟾ｮ縺後≠繧翫∪縺兪
+            `[${line.id}] ${assembledLine.idPrefix} の継ぎ目 ${issues.length} 件に誤差があります`
           );
           issues.slice(0, 5).forEach(issue => {
             console.warn(
               `[${line.id}] ${assembledLine.idPrefix} ${issue.index}: `
-              + `菴咲ｽｮ ${issue.positionError.toFixed(4)}m, `
-              + `謗･邱・${issue.tangentError.toFixed(6)}, `
-              + `謗･邯・${issue.linked}`
+              + `位置 ${issue.positionError.toFixed(4)}m, `
+              + `接線 ${issue.tangentError.toFixed(6)}, `
+              + `接続 ${issue.linked}`
             );
           });
         }
@@ -1879,7 +1879,7 @@ async function main() {
     const trackIds = generatedAlignments[0].alignment.trackIds;
 
     if (!trackIds.length)
-      throw new Error(`[${line.id}] 霆碁％繧剃ｽ懈・縺ｧ縺阪∪縺帙ｓ縺ｧ縺励◆`);
+      throw new Error(`[${line.id}] 軌道を作成できませんでした`);
 
     const stationProjections = line.stations.map(station =>
       projectStationToTracks(station, originCoordinate, trackIds, tracks)
@@ -1907,7 +1907,7 @@ async function main() {
     const lineFeatureCollections: { [key: string]: { value: FeatureCollection } } = {};
     generatedAlignments.forEach((assembledLine, index) => {
       const id = index === 0 ? `line-${line.id}` : `line-${line.id}-${assembledLine.idPrefix}`;
-      const name = index === 0 ? line.name : `${line.name}・・{assembledLine.label}・荏;
+      const name = index === 0 ? line.name : `${line.name}（${assembledLine.label}）`;
       lineFeatureCollections[id] = {
         value: createFeatureCollection(
           { ...line, id, name },
@@ -2032,9 +2032,9 @@ async function main() {
         const terrainTileCount = Object.values(
           surroundings.terrains as { [tileY: string]: { [tileX: string]: unknown } },
         ).reduce((total, tiles) => total + Object.keys(tiles).length, 0);
-        console.log(`[yamanote] 蜻ｨ霎ｺ邱夊ｷｯ ${railwayCount} 莉ｶ (${railwayCollections.length} 繧ｨ繝ｪ繧｢)縲∝ｻｺ迚ｩ ${buildingCount} 莉ｶ縲∝慍蠖｢ ${terrainTileCount} 繧ｿ繧､繝ｫ`);
+        console.log(`[yamanote] 周辺線路 ${railwayCount} 件 (${railwayCollections.length} エリア)、建物 ${buildingCount} 件、地形 ${terrainTileCount} タイル`);
       } catch (error) {
-        console.warn(`[yamanote] 蜻ｨ霎ｺ繝・・繧ｿ繧定ｿｽ蜉縺ｧ縺阪∪縺帙ｓ縺ｧ縺励◆: ${error}`);
+        console.warn(`[yamanote] 周辺データを追加できませんでした: ${error}`);
       }
     } else {
       if (terrainSettings.enabled) {
@@ -2044,7 +2044,7 @@ async function main() {
             terrainSettings.sampleIntervalMeters,
           );
         } catch (error) {
-          console.warn(`[${line.id}] 蝨ｰ蠖｢繧貞叙蠕励〒縺阪∪縺帙ｓ縺ｧ縺励◆: ${error}`);
+          console.warn(`[${line.id}] 地形を取得できませんでした: ${error}`);
         }
       }
       if (buildingSettings.enabled) {
@@ -2062,12 +2062,12 @@ async function main() {
             };
           }
         } catch (error) {
-          console.warn(`[${line.id}] 豐ｿ邱夲ｿｽE蟒ｺ迚ｩ繧貞叙蠕励〒縺阪∪縺帙ｓ縺ｧ縺励◆: ${error}`);
+          console.warn(`[${line.id}] 沿線�E建物を取得できませんでした: ${error}`);
         }
       }
     }
 
-    // 縺吶∋縺ｦ縺ｮ霍ｯ邱壹・縺吶∋縺ｦ縺ｮ霆碁％縺ｫ騾謌舌ｒ險ｭ螳壹☆繧・
+    // すべての路線・すべての軌道に造成を設定する
     const profileTerrains = saveData.terrains as { [tileY: string]: { [tileX: string]: unknown } };
     const profiledTrackIds = new Set<string>();
     generatedAlignments.forEach(assembledLine => {
@@ -2104,7 +2104,7 @@ async function main() {
       false,
     );
     const curveCount = generatedAlignments.reduce((total, assembledLine) => total + assembledLine.alignment.curveCount, 0);
-    console.log(`[${line.id}] 譖ｲ邱・${curveCount} 蛹ｺ髢薙∬ｻ碁％ ${Object.keys(tracks).length} 譛ｬ`);
+    console.log(`[${line.id}] 曲線 ${curveCount} 区間、軌道 ${Object.keys(tracks).length} 本`);
   }
 
   writeJson(path.join(savesDirectory, "shared-example.json"), {

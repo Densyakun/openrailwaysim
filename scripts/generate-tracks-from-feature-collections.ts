@@ -37,4 +37,11 @@ fs.writeFileSync(savePath, JSON.stringify(save));
 console.log(`save: ${savePath}`);
 console.log(`features: ${result.featureCount}, chains: ${result.chainCount}, closed: ${result.closedChainCount}`);
 console.log(`tracks: ${result.trackIds.length}, switches: ${result.switchCount}`);
+result.gaugeBoundaries.forEach(boundary => {
+  console.log(
+    `gauge boundary: ${boundary.coordinate[0].toFixed(6)}, ${boundary.coordinate[1].toFixed(6)} `
+    + `${boundary.gauges[0]}mm <-> ${boundary.gauges[1]}mm `
+    + `(${boundary.featureIds[0]} / ${boundary.featureIds[1]})`
+  );
+});
 console.log(`wrote ${fs.statSync(savePath).size} bytes`);

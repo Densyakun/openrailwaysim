@@ -13,6 +13,12 @@ export type GenerateTracksFromFeatureCollectionsOptions = {
   defaultDesignSpeedKmh?: number;
 };
 
+export type GaugeBoundary = {
+  coordinate: Position;
+  gauges: [number, number];
+  featureIds: [string, string];
+};
+
 export type GenerateTracksFromFeatureCollectionsResult = {
   tracks: { [id: string]: SerializableTrack };
   switches: { [id: string]: Switch };
@@ -21,6 +27,7 @@ export type GenerateTracksFromFeatureCollectionsResult = {
   chainCount: number;
   closedChainCount: number;
   switchCount: number;
+  gaugeBoundaries: GaugeBoundary[];
 };
 
 type SourceFeature = {
@@ -41,6 +48,7 @@ type SourceEdge = {
   feature: SourceFeature;
   startNode: number;
   endNode: number;
+  gauge: number;
 };
 
 type OrientedEdge = {
@@ -347,27 +355,92 @@ function splitFeaturesAtSplits(features: SourceFeature[]) {
   return result;
 }
 
-function buildSourceChains(features: SourceFeature[]) {
+function chooseGaugeCandidate(candidates: number[]) {
+  const supported = [1067, 1372, 1435];
+  return candidates.find(candidate => supported.includes(candidate)) ?? candidates[0];
+}
+
+function resolveFeatureGauges(
+  edges: SourceEdge[],
+  nodeFeatures: Map<number, number[]>,
+  defaultGaugeMm: number,
+) {
+  const candidates = edges.map(edge => parseGaugeCandidates(edge.feature.properties));
+  const resolved: (number | undefined)[] = candidates.map(list =>
+    list.length === 1 ? list[0] : undefined
+  );
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    edges.forEach((edge, edgeIndex) => {
+      if (resolved[edgeIndex] !== undefined) return;
+
+      const neighborFeatures = new Set<number>();
+      for (const node of [edge.startNode, edge.endNode]) {
+        for (const otherIndex of nodeFeatures.get(node) ?? []) {
+          if (otherIndex !== edgeIndex) neighborFeatures.add(otherIndex);
+        }
+      }
+
+      const neighborCounts = new Map<number, number>();
+      neighborFeatures.forEach(otherIndex => {
+        const gauge = resolved[otherIndex];
+        if (gauge !== undefined)
+          neighborCounts.set(gauge, (neighborCounts.get(gauge) ?? 0) + 1);
+      });
+      if (!neighborCounts.size) return;
+
+      const ownCandidates = candidates[edgeIndex];
+      let chosen: number | undefined;
+      let bestCount = -1;
+      neighborCounts.forEach((count, gauge) => {
+        if (ownCandidates.length && !ownCandidates.includes(gauge)) return;
+        if (bestCount < count || (count === bestCount && chosen !== undefined && gauge < chosen)) {
+          bestCount = count;
+          chosen = gauge;
+        }
+      });
+      if (chosen === undefined && ownCandidates.length)
+        chosen = chooseGaugeCandidate(ownCandidates);
+
+      if (chosen !== undefined) {
+        resolved[edgeIndex] = chosen;
+        changed = true;
+      }
+    });
+  }
+
+  edges.forEach((edge, edgeIndex) => {
+    const candidatesForEdge = candidates[edgeIndex];
+    edge.gauge = resolved[edgeIndex]
+      ?? (candidatesForEdge.length ? chooseGaugeCandidate(candidatesForEdge) : defaultGaugeMm);
+  });
+}
+
+function buildSourceChains(features: SourceFeature[], defaultGaugeMm: number) {
   const { getNodeIndex, nodes } = createNodeStore();
   const edges: SourceEdge[] = [];
   const chains: SourceChain[] = [];
   const adjacency = new Map<number, NodeRef[]>();
+  const nodeFeatures = new Map<number, number[]>();
 
   features.forEach(feature => {
     const startNode = getNodeIndex(feature.coordinates[0]);
     const endNode = getNodeIndex(feature.coordinates[feature.coordinates.length - 1]);
     const edgeIndex = edges.length;
-    edges.push({ feature, startNode, endNode });
+    edges.push({ feature, startNode, endNode, gauge: 0 });
 
-    if (startNode === endNode) {
-      chains.push({
-        edges: [{ edgeIndex, reversed: false }],
-        closed: true,
-        startNode,
-        endNode,
-      });
-      return;
+    const startFeatures = nodeFeatures.get(startNode);
+    if (startFeatures) startFeatures.push(edgeIndex);
+    else nodeFeatures.set(startNode, [edgeIndex]);
+    if (endNode !== startNode) {
+      const endFeatures = nodeFeatures.get(endNode);
+      if (endFeatures) endFeatures.push(edgeIndex);
+      else nodeFeatures.set(endNode, [edgeIndex]);
     }
+
+    if (startNode === endNode) return;
 
     const startRefs = adjacency.get(startNode);
     if (startRefs) startRefs.push({ edgeIndex, side: 'start' });
@@ -378,13 +451,19 @@ function buildSourceChains(features: SourceFeature[]) {
     else adjacency.set(endNode, [{ edgeIndex, side: 'end' }]);
   });
 
+  resolveFeatureGauges(edges, nodeFeatures, defaultGaugeMm);
+
   const used = new Set<number>();
-  const closedLoopEdges = new Set(
-    edges
-      .map((edge, index) => edge.startNode === edge.endNode ? index : -1)
-      .filter(index => index !== -1),
-  );
-  closedLoopEdges.forEach(index => used.add(index));
+  edges.forEach((edge, edgeIndex) => {
+    if (edge.startNode !== edge.endNode) return;
+    used.add(edgeIndex);
+    chains.push({
+      edges: [{ edgeIndex, reversed: false }],
+      closed: true,
+      startNode: edge.startNode,
+      endNode: edge.endNode,
+    });
+  });
 
   const findContinuation = (
     nodeIndex: number,
@@ -395,7 +474,12 @@ function buildSourceChains(features: SourceFeature[]) {
     if (!refs || refs.length !== 2) return undefined;
     if (!refs.some(ref => ref.edgeIndex === currentEdgeIndex && ref.side === currentSide))
       return undefined;
-    return refs.find(ref => !(ref.edgeIndex === currentEdgeIndex && ref.side === currentSide));
+    const continuation = refs.find(ref =>
+      !(ref.edgeIndex === currentEdgeIndex && ref.side === currentSide)
+    );
+    if (!continuation || edges[continuation.edgeIndex].gauge !== edges[currentEdgeIndex].gauge)
+      return undefined;
+    return continuation;
   };
 
   edges.forEach((edge, edgeIndex) => {
@@ -475,7 +559,25 @@ function buildSourceChains(features: SourceFeature[]) {
       branchNodes.set(nodeIndex, endpoints);
   });
 
-  return { edges, chains, branchNodes, nodes };
+  const gaugeBoundaries: GaugeBoundary[] = [];
+  adjacency.forEach((refs, nodeIndex) => {
+    if (refs.length !== 2) return;
+    const [first, second] = refs;
+    if (first.edgeIndex === second.edgeIndex) return;
+    const firstEdge = edges[first.edgeIndex];
+    const secondEdge = edges[second.edgeIndex];
+    if (firstEdge.gauge === secondEdge.gauge) return;
+    gaugeBoundaries.push({
+      coordinate: nodes[nodeIndex],
+      gauges: [firstEdge.gauge, secondEdge.gauge],
+      featureIds: [
+        `${firstEdge.feature.collectionId}/${firstEdge.feature.featureIndex}/${firstEdge.feature.partIndex}`,
+        `${secondEdge.feature.collectionId}/${secondEdge.feature.featureIndex}/${secondEdge.feature.partIndex}`,
+      ],
+    });
+  });
+
+  return { edges, chains, branchNodes, nodes, gaugeBoundaries };
 }
 
 function buildChainCoordinates(chain: SourceChain, edges: SourceEdge[], nodes: Position[]) {
@@ -523,15 +625,6 @@ function normalizeLocal(vector: LocalVector): LocalVector {
   return length < 1e-9 ? { x: 0, z: 0 } : { x: vector.x / length, z: vector.z / length };
 }
 
-function rotateLocal(vector: LocalVector, angle: number): LocalVector {
-  const cos = Math.cos(angle);
-  const sin = Math.sin(angle);
-  return {
-    x: vector.x * cos + vector.z * sin,
-    z: -vector.x * sin + vector.z * cos,
-  };
-}
-
 function getPointAlongPath(
   coordinates: Position[],
   distance: number,
@@ -569,6 +662,7 @@ function blendChainEndpoint(
   desiredOutward: LocalVector,
   length: number,
   originCoordinate: Position,
+  startCurvature = 0,
 ) {
   if (coordinates.length < 2) return coordinates;
 
@@ -590,13 +684,25 @@ function blendChainEndpoint(
   const target = getPointAlongPath(path, blendLength, toLocal);
   const p0 = localPath[0];
   const p3 = target.local;
+  const endHandleLength = blendLength / 3;
+  let startHandleLength = blendLength / 3;
+  if (0 < startCurvature) {
+    const baseX = p3.x - target.direction.x * endHandleLength;
+    const baseZ = p3.z - target.direction.z * endHandleLength;
+    const crossValue = desiredOutward.x * (baseZ - p0.z)
+      - desiredOutward.z * (baseX - p0.x);
+    if (1e-6 < Math.abs(crossValue)) {
+      const solved = Math.sqrt(2 * Math.abs(crossValue) / (3 * startCurvature));
+      startHandleLength = Math.max(blendLength * 0.05, Math.min(blendLength * 0.9, solved));
+    }
+  }
   const p1 = {
-    x: p0.x + desiredOutward.x * blendLength / 3,
-    z: p0.z + desiredOutward.z * blendLength / 3,
+    x: p0.x + desiredOutward.x * startHandleLength,
+    z: p0.z + desiredOutward.z * startHandleLength,
   };
   const p2 = {
-    x: p3.x - target.direction.x * blendLength / 3,
-    z: p3.z - target.direction.z * blendLength / 3,
+    x: p3.x - target.direction.x * endHandleLength,
+    z: p3.z - target.direction.z * endHandleLength,
   };
 
   const sampleCount = 5;
@@ -626,9 +732,11 @@ function blendChainEndpoint(
 
 function smoothBranchJunctions(
   chains: SourceChain[],
+  edges: SourceEdge[],
   chainCoordinates: Position[][],
   branchNodes: Map<number, ChainEndpoint[]>,
   originCoordinate: Position,
+  defaultGaugeMm: number,
 ) {
   const { toLocal } = createLocalProjection(originCoordinate);
 
@@ -693,8 +801,6 @@ function smoothBranchJunctions(
       const dot = Math.max(-1, Math.min(1,
         referenceDirection.x * reference.outward.x + referenceDirection.z * reference.outward.z,
       ));
-      const cross = referenceDirection.z * reference.outward.x
-        - referenceDirection.x * reference.outward.z;
       const angle = Math.acos(dot);
       let switchNumber = standardSwitchNumbers[0];
       let minimumAngleDifference = Infinity;
@@ -707,25 +813,37 @@ function smoothBranchJunctions(
         }
       });
       const switchAngle = Math.atan(1 / switchNumber);
-      const sign = cross >= 0 ? 1 : -1;
-      const desiredOutward = rotateLocal(referenceDirection, sign * switchAngle);
-      const leadLength = Math.min(60, Math.max(12, switchNumber * 3));
+      const firstEdge = edges[chains[reference.chainIndex].edges[0].edgeIndex];
+      const gaugeMm = firstEdge.gauge || defaultGaugeMm;
+      const radius = 2 * (gaugeMm / 1000) * switchNumber * switchNumber;
+      const leadLength = Math.min(80, Math.max(12, radius * switchAngle));
       chainCoordinates[reference.chainIndex] = blendChainEndpoint(
         chainCoordinates[reference.chainIndex],
         reference.side,
-        desiredOutward,
+        referenceDirection,
         leadLength,
         originCoordinate,
+        1 / radius,
       );
     });
   });
 }
 
-function parseGauge(properties: Record<string, unknown>) {
+function parseGaugeCandidates(properties: Record<string, unknown>) {
   const raw = properties.gauge;
-  if (typeof raw !== 'string' && typeof raw !== 'number') return undefined;
-  const parsed = Number.parseFloat(String(raw).split(/[;,\s]/)[0]);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  if (typeof raw !== 'string' && typeof raw !== 'number') return [];
+  const result: number[] = [];
+  String(raw)
+    .split(/[;|/\s]+/)
+    .map(value => value.trim())
+    .filter(Boolean)
+    .forEach(token => {
+      const value = Number.parseFloat(token.replace(/mm/gi, '').replace(/,/g, '.'));
+      if (!Number.isFinite(value) || value <= 0) return;
+      const millimeters = Math.round(value < 20 ? value * 1000 : value);
+      if (!result.includes(millimeters)) result.push(millimeters);
+    });
+  return result;
 }
 
 function parseDesignSpeed(properties: Record<string, unknown>) {
@@ -736,8 +854,10 @@ function parseDesignSpeed(properties: Record<string, unknown>) {
 }
 
 function getTrackModelGauge(gaugeMm: number) {
-  if (gaugeMm === 1435 || gaugeMm === 1372) return gaugeMm;
-  return 1067;
+  const supported = [1067, 1372, 1435];
+  return supported.reduce((closest, candidate) =>
+    Math.abs(candidate - gaugeMm) < Math.abs(closest - gaugeMm) ? candidate : closest
+  );
 }
 
 function createTrackModel(gaugeMm: number): TrackModel {
@@ -786,9 +906,17 @@ export function generateTracksFromFeatureCollections(
     ?? Object.keys(featureCollections);
   const extractedFeatures = extractSourceFeatures(featureCollections, featureCollectionIds);
   const features = splitFeaturesAtSplits(extractedFeatures);
-  const { edges, chains, branchNodes, nodes } = buildSourceChains(features);
+  const defaultGaugeMm = options.defaultGaugeMm ?? 1067;
+  const { edges, chains, branchNodes, nodes, gaugeBoundaries } = buildSourceChains(features, defaultGaugeMm);
   const chainCoordinates = chains.map(chain => buildChainCoordinates(chain, edges, nodes));
-  smoothBranchJunctions(chains, chainCoordinates, branchNodes, options.originCoordinate);
+  smoothBranchJunctions(
+    chains,
+    edges,
+    chainCoordinates,
+    branchNodes,
+    options.originCoordinate,
+    options.defaultGaugeMm ?? 1067,
+  );
 
   const tracks: { [id: string]: SerializableTrack } = {};
   const switches: { [id: string]: Switch } = {};
@@ -801,8 +929,9 @@ export function generateTracksFromFeatureCollections(
     const coordinates = chainCoordinates[chainIndex];
     if (!coordinates || coordinates.length < 2) return;
 
-    const firstFeature = edges[chain.edges[0].edgeIndex].feature;
-    const gaugeMm = parseGauge(firstFeature.properties) ?? options.defaultGaugeMm ?? 1067;
+    const firstEdge = edges[chain.edges[0].edgeIndex];
+    const firstFeature = firstEdge.feature;
+    const gaugeMm = firstEdge.gauge || defaultGaugeMm;
     const designSpeedKmh = Math.min(200, Math.max(20,
       parseDesignSpeed(firstFeature.properties) ?? options.defaultDesignSpeedKmh ?? 90,
     ));
@@ -951,5 +1080,6 @@ export function generateTracksFromFeatureCollections(
     chainCount: chains.length,
     closedChainCount,
     switchCount: Object.keys(switches).length,
+    gaugeBoundaries,
   };
 }

@@ -18,7 +18,7 @@ import { diagramsTabPanelState } from '@/lib/client/diagrams'
 import { editTracksInDiagramState, onUpdateTrackList, getConnectedTracks } from './gui/EditTracksInDiagramPanel'
 import { verticalCurveEditState } from '@/lib/client/verticalCurveEdit'
 import { ThreeEvent, useFrame, useThree } from '@react-three/fiber'
-import { Fragment, memo, useEffect, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
 import { gltfState } from '@/lib/client/gltf'
 import { MessageCode, send } from '@/lib/ws'
 import { curveEditMenuState } from '@/lib/client/curveEditMenu'
@@ -493,15 +493,44 @@ export default function Tracks() {
 
   const hoveredTrackId = hoveredTracks.length === 1 ? hoveredTracks[0] : undefined;
   const hoveredTrack = hoveredTrackId ? tracks[hoveredTrackId] as Track | undefined : undefined;
+  const switchMergingTrackIds = useMemo(() => {
+    const map = new Map<string, string[]>();
+    Object.entries(tracks).forEach(([trackId, rawTrack]) => {
+      const track = rawTrack as Track;
+      const endpoints: [string, boolean][] = [
+        [track.idOfTrackOrSwitchConnectedFromStart, track.connectedFromStartIsTrack],
+        [track.idOfTrackOrSwitchConnectedFromEnd, track.connectedFromEndIsTrack],
+      ];
+      endpoints.forEach(([target, isTrack]) => {
+        if (!target || isTrack) return;
+        const trackSwitch = switches[target];
+        if (!trackSwitch || trackSwitch.connectedTrackIds.includes(trackId)) return;
+        const list = map.get(target);
+        if (list) {
+          if (!list.includes(trackId)) list.push(trackId);
+        } else {
+          map.set(target, [trackId]);
+        }
+      });
+    });
+    return map;
+  }, [tracks, switches]);
   const hoverConnectedTrackIds = new Set<string>();
-  if (hoveredTrack) {
+  if (hoveredTrack && hoveredTrackId) {
     const addConnection = (trackOrSwitchId: string | undefined, isTrack: boolean | undefined) => {
       if (!trackOrSwitchId) return;
       if (isTrack) {
         hoverConnectedTrackIds.add(trackOrSwitchId);
       } else {
         const trackSwitch = switches[trackOrSwitchId];
-        trackSwitch?.connectedTrackIds.forEach(id => hoverConnectedTrackIds.add(id));
+        if (!trackSwitch) return;
+        if (trackSwitch.connectedTrackIds.includes(hoveredTrackId)) {
+          switchMergingTrackIds.get(trackOrSwitchId)?.forEach(id =>
+            hoverConnectedTrackIds.add(id)
+          );
+        } else {
+          trackSwitch.connectedTrackIds.forEach(id => hoverConnectedTrackIds.add(id));
+        }
       }
     };
     addConnection(

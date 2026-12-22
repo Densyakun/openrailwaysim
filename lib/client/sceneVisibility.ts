@@ -29,7 +29,10 @@ export const sceneVisibilityState = proxy<{
 export function useSceneVisibility() {
   const visibility = useSnapshot(sceneVisibilityState);
   const { selectedTab } = useSnapshot(guiState);
-  const isOverrideActive = selectedTab === "tracks" || selectedTab === "featureCollections" || selectedTab === "terrains";
+  const isOverrideActive = selectedTab === "tracks"
+    || selectedTab === "switches"
+    || selectedTab === "featureCollections"
+    || selectedTab === "terrains";
 
   return {
     showTrackModels: isOverrideActive ? visibility.showTrackModels : true,

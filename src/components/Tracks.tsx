@@ -29,13 +29,14 @@ import { cameraControlsState } from './cameras-and-controls/CameraControls'
 import { useStoreData } from "@/lib/client/useStoreData";
 
 const TRACK_MODEL_VISIBLE_DISTANCE = 1000;
+const TRACK_LINE_VISIBLE_DISTANCE = 3000;
 
 function getDistanceToTrack(
   cameraPosition: THREE.Vector3,
   track: Track,
   targetPosition?: THREE.Vector3,
 ) {
-  const sampleCount = 5;
+  const sampleCount = 2;
   let minimumDistanceSquared = Infinity;
 
   for (let index = 0; index <= sampleCount; index++) {
@@ -474,14 +475,16 @@ export default function Tracks() {
   const tracks = useStoreData("tracks");
   const switches = useStoreData("switches");
   const { selectedTab } = useSnapshot(guiState);
-  const { tracksIsEditing } = useSnapshot(tracksSubMenuState);
+  const { tracksIsEditing, editingTrackIds } = useSnapshot(tracksSubMenuState);
   const { showTrackModels } = useSceneVisibility();
   const [cullState, setCullState] = useState<{
     initialized: boolean;
     nearTrackIds: { [trackId: string]: true };
-  }>({ initialized: false, nearTrackIds: {} });
+    visibleTrackIds: { [trackId: string]: true };
+  }>({ initialized: false, nearTrackIds: {}, visibleTrackIds: {} });
   const cullInitializedRef = useRef(false);
   const cullNearTrackIdsRef = useRef<{ [trackId: string]: true }>({});
+  const cullVisibleTrackIdsRef = useRef<{ [trackId: string]: true }>({});
   const {
     hoveredTracks,
     pointingOnTrack,
@@ -546,33 +549,86 @@ export default function Tracks() {
 
     measurePerformance("Track culling", () => {
       const nextNearTrackIds: { [trackId: string]: true } = {};
+      const nextVisibleTrackIds: { [trackId: string]: true } = {};
       const trackIds = Object.keys(store.data.tracks);
 
       for (const trackId of trackIds) {
-        if (getDistanceToTrack(camera.position, store.data.tracks[trackId], focus) <= TRACK_MODEL_VISIBLE_DISTANCE)
+        const distance = getDistanceToTrack(camera.position, store.data.tracks[trackId], focus);
+        if (distance <= TRACK_MODEL_VISIBLE_DISTANCE)
           nextNearTrackIds[trackId] = true;
+        if (distance <= TRACK_LINE_VISIBLE_DISTANCE)
+          nextVisibleTrackIds[trackId] = true;
       }
 
       const previousNearTrackIds = cullNearTrackIdsRef.current;
-      const previousKeys = Object.keys(previousNearTrackIds);
-      const nextKeys = Object.keys(nextNearTrackIds);
+      const previousNearKeys = Object.keys(previousNearTrackIds);
+      const nextNearKeys = Object.keys(nextNearTrackIds);
+      const previousVisibleTrackIds = cullVisibleTrackIdsRef.current;
+      const previousVisibleKeys = Object.keys(previousVisibleTrackIds);
+      const nextVisibleKeys = Object.keys(nextVisibleTrackIds);
       const changed = !cullInitializedRef.current
-        || previousKeys.length !== nextKeys.length
-        || nextKeys.some(trackId => !previousNearTrackIds[trackId]);
+        || previousNearKeys.length !== nextNearKeys.length
+        || nextNearKeys.some(trackId => !previousNearTrackIds[trackId])
+        || previousVisibleKeys.length !== nextVisibleKeys.length
+        || nextVisibleKeys.some(trackId => !previousVisibleTrackIds[trackId]);
 
       cullInitializedRef.current = true;
       cullNearTrackIdsRef.current = nextNearTrackIds;
-      if (changed)
-        setCullState({ initialized: true, nearTrackIds: nextNearTrackIds });
+      cullVisibleTrackIdsRef.current = nextVisibleTrackIds;
+      if (changed) {
+        setCullState({
+          initialized: true,
+          nearTrackIds: nextNearTrackIds,
+          visibleTrackIds: nextVisibleTrackIds,
+        });
+      }
     });
   });
 
+  const forceVisibleTrackIds = new Set<string>([
+    ...selectedTrackIds,
+    ...hoveredTracks,
+    ...editingTrackIds,
+    ...(pointingOnTrack ? [pointingOnTrack.trackId] : []),
+  ]);
+
+  const switchConnectionsByTrack = new Map<string, SwitchConnection[]>();
+  if (selectedTab === "switches") {
+    Object.entries(switches).forEach(([switchId, railroadSwitch]) => {
+      railroadSwitch.connectedTrackIds.forEach((trackId, index) => {
+        const connection: SwitchConnection = {
+          switchId,
+          isConnectedToEnd: railroadSwitch.isConnectedToEnd[index],
+          isCurrent: index === railroadSwitch.currentConnected,
+        };
+        const connections = switchConnectionsByTrack.get(trackId);
+        if (connections) connections.push(connection);
+        else switchConnectionsByTrack.set(trackId, [connection]);
+      });
+    });
+  }
+
+  const renderedTrackIds = Object.keys(tracks).filter(trackId => {
+    if (forceVisibleTrackIds.has(trackId)) return true;
+    if (!cullState.initialized) return false;
+    if (selectedTab === "switches") {
+      return cullState.nearTrackIds[trackId] === true
+        && (switchConnectionsByTrack.has(trackId) || showTrackModels);
+    }
+    return cullState.visibleTrackIds[trackId] === true;
+  });
+
   return <>
-    {Object.keys(tracks).map(trackId => {
+    {renderedTrackIds.map(trackId => {
       const track = tracks[trackId];
 
       return selectedTab === "switches"
-        ? <TracksOnSwitchMode key={trackId} track={track as Track} trackId={trackId} />
+        ? <TracksOnSwitchMode
+          key={trackId}
+          track={track as Track}
+          connections={switchConnectionsByTrack.get(trackId) ?? []}
+          isTrackModelVisible={showTrackModels && cullState.initialized && cullState.nearTrackIds[trackId] === true}
+        />
         : <TracksOnTrackMode
           key={trackId}
           track={track as Track}
@@ -996,98 +1052,142 @@ const TracksOnTrackMode = memo(function TracksOnTrackMode({
   </>;
 });
 
-function TracksOnSwitchMode({ track, trackId }: { track: Track, trackId: string }) {
-  const { gradientPoints, trackIds: verticalCurveTrackIds, isEditing: isEditingVerticalCurve } = useSnapshot(verticalCurveEditState, { sync: true });
-  const switches = useStoreData("switches");
+type SwitchConnection = {
+  switchId: string;
+  isConnectedToEnd: boolean;
+  isCurrent: boolean;
+};
 
-  const { lengthOfPoints, previewGradients } = getLengthOfPoints(track, true, trackId, gradientPoints, verticalCurveTrackIds, isEditingVerticalCurve, []);
+function TracksOnSwitchMode({
+  track,
+  connections,
+  isTrackModelVisible,
+}: {
+  track: Track;
+  connections: readonly SwitchConnection[];
+  isTrackModelVisible: boolean;
+}) {
+  const { lengthOfPoints, previewGradients } = getLengthOfPoints(track, true);
   const points = lengthOfPoints.map(length => getPosition(track, length, previewGradients));
-
-  let colorStart: string | undefined;
-  let colorEnd: string | undefined;
-  for (const { connectedTrackIds, currentConnected, isConnectedToEnd } of Object.values(switches)) {
-    const connectedIndex = connectedTrackIds.findIndex(value => value === trackId);
-    if (currentConnected !== -1 && connectedTrackIds[currentConnected] === trackId) {
-      if (isConnectedToEnd[connectedIndex])
-        colorEnd = "#0f0";
-      else
-        colorStart = "#0f0";
-      break;
-    } else if (0 <= connectedIndex) {
-      if (isConnectedToEnd[connectedIndex])
-        colorEnd = "#f00";
-      else
-        colorStart = "#f00";
-      break;
-    }
+  const { length, trackModels } = track;
+  const cantList: number[] = [];
+  if (isTrackModelVisible) {
+    for (let index = 1; index < lengthOfPoints.length; index++)
+      cantList.push(getCant(track, (index - 0.5) * length / (lengthOfPoints.length - 1)));
   }
 
+  const startConnection = connections.find(connection => !connection.isConnectedToEnd);
+  const endConnection = connections.find(connection => connection.isConnectedToEnd);
+  const colorStart = startConnection ? (startConnection.isCurrent ? "#0f0" : "#f00") : undefined;
+  const colorEnd = endConnection ? (endConnection.isCurrent ? "#0f0" : "#f00") : undefined;
+
+  const handleClick = (connection: SwitchConnection | undefined) => {
+    if (!connection) return;
+
+    const railroadSwitch = store.data.switches[connection.switchId];
+    if (!railroadSwitch) return;
+
+    let newCurrentConnected = railroadSwitch.currentConnected + 1;
+    if (railroadSwitch.connectedTrackIds.length <= newCurrentConnected) newCurrentConnected = -1;
+
+    send(socket, MessageCode.FROM_CLIENT_SWITCH_TRACK, [connection.switchId, newCurrentConnected]);
+  };
+
   return <>
-    <TrackLine
+    {isTrackModelVisible && points.map((_, pointIndex) => {
+      if (pointIndex === 0) return null;
+
+      return <Fragment key={pointIndex}>
+        {trackModels.map((trackModel, modelIndex) => {
+          if (
+            trackModel.interval !== 0
+            || lengthOfPoints[pointIndex] < trackModel.start
+            || trackModel.end !== -1 && trackModel.end < lengthOfPoints[pointIndex - 1]
+          ) return;
+
+          return <TrackModel
+            key={modelIndex}
+            track={track}
+            from={Math.max(lengthOfPoints[pointIndex - 1], trackModel.start)}
+            to={Math.min(lengthOfPoints[pointIndex], trackModel.end === -1 ? track.length : trackModel.end)}
+            isInclined={trackModel.isInclined}
+            tilt={trackModel.isTilting ? cantList[pointIndex - 1] : 0}
+            modelPath={trackModel.modelPath}
+            minDistance={trackModel.minDistance}
+            maxDistance={trackModel.maxDistance}
+            overrideGradients={previewGradients}
+            isRail={true}
+          />;
+        })}
+      </Fragment>;
+    })}
+    {isTrackModelVisible && trackModels.map((trackModel, modelIndex) => {
+      if (trackModel.start === trackModel.end)
+        return <TrackModel
+          key={modelIndex}
+          track={track}
+          from={trackModel.start}
+          to={trackModel.start + trackModel.span}
+          isInclined={trackModel.isInclined}
+          tilt={trackModel.isTilting ? getCant(track, trackModel.start) : 0}
+          modelPath={trackModel.modelPath}
+          minDistance={trackModel.minDistance}
+          maxDistance={trackModel.maxDistance}
+          overrideGradients={previewGradients}
+        />;
+
+      if (trackModel.interval === 0) return;
+
+      const modelLength = (trackModel.end === -1 ? track.length : trackModel.end) - trackModel.start;
+      const modelCount = Math.round(modelLength / trackModel.interval);
+
+      return <Fragment key={modelIndex}>
+        {[...Array(modelCount)].map((_, index) =>
+          <TrackModel
+            key={index}
+            track={track}
+            from={trackModel.start + modelLength * index / modelCount}
+            to={
+              trackModel.span === 0
+                ? trackModel.start + modelLength * index / modelCount
+                : trackModel.span === -1
+                  ? trackModel.start + modelLength * (index + 1) / modelCount
+                  : trackModel.start + modelLength * index / modelCount + trackModel.span
+            }
+            isInclined={trackModel.isInclined}
+            tilt={trackModel.isTilting ? getCant(track, modelLength * (index - 0.5) / modelCount) : 0}
+            modelPath={trackModel.modelPath}
+            minDistance={trackModel.minDistance}
+            maxDistance={trackModel.maxDistance}
+            overrideGradients={previewGradients}
+          />
+        )}
+      </Fragment>;
+    })}
+    {connections.length > 0 && <TrackLine
       points={points.slice(0, points.length / 2 + 1)}
       color={colorStart || "#000"}
       onPointerOver={() => {
-        Object.keys(switches).forEach(switchId => {
-          const { connectedTrackIds, isConnectedToEnd } = switches[switchId];
-          for (let i = 0; i < connectedTrackIds.length; i++) {
-            if (connectedTrackIds[i] === trackId && !isConnectedToEnd[i]) {
-              // 分岐器が見つかったとき
-              tracksState.hoveredSwitch = switchId;
-              break;
-            }
-          }
-        })
+        if (startConnection) tracksState.hoveredSwitch = startConnection.switchId;
       }}
       onPointerOut={() => {
-        if (!tracksState.hoveredSwitch) return;
-        const railroadSwitch = switches[tracksState.hoveredSwitch];
-        const index = railroadSwitch.connectedTrackIds.indexOf(trackId);
-        if (0 <= index && !railroadSwitch.isConnectedToEnd[index])
+        if (startConnection && tracksState.hoveredSwitch === startConnection.switchId)
           tracksState.hoveredSwitch = "";
       }}
-      onClick={() => {
-        if (tracksState.hoveredSwitch) {
-          const railroadSwitch = switches[tracksState.hoveredSwitch];
-
-          let newCurrentConnected = railroadSwitch.currentConnected + 1;
-          if (railroadSwitch.connectedTrackIds.length <= newCurrentConnected) newCurrentConnected = -1;
-
-          send(socket, MessageCode.FROM_CLIENT_SWITCH_TRACK, [tracksState.hoveredSwitch, newCurrentConnected]);
-        }
-      }}
-    />
-    <TrackLine
+      onClick={() => handleClick(startConnection)}
+    />}
+    {connections.length > 0 && <TrackLine
       points={points.slice(points.length / 2)}
       color={colorEnd || "#000"}
       onPointerOver={() => {
-        Object.keys(switches).forEach(switchId => {
-          const { connectedTrackIds, isConnectedToEnd } = switches[switchId];
-          for (let i = 0; i < connectedTrackIds.length; i++) {
-            if (connectedTrackIds[i] === trackId && isConnectedToEnd[i]) {
-              tracksState.hoveredSwitch = switchId;
-              break;
-            }
-          }
-        })
+        if (endConnection) tracksState.hoveredSwitch = endConnection.switchId;
       }}
       onPointerOut={() => {
-        if (!tracksState.hoveredSwitch) return;
-        const railroadSwitch = switches[tracksState.hoveredSwitch];
-        const index = railroadSwitch.connectedTrackIds.indexOf(trackId);
-        if (0 <= index && railroadSwitch.isConnectedToEnd[index])
+        if (endConnection && tracksState.hoveredSwitch === endConnection.switchId)
           tracksState.hoveredSwitch = "";
       }}
-      onClick={() => {
-        if (tracksState.hoveredSwitch) {
-          const railroadSwitch = switches[tracksState.hoveredSwitch];
-
-          let newCurrentConnected = railroadSwitch.currentConnected + 1;
-          if (railroadSwitch.connectedTrackIds.length <= newCurrentConnected) newCurrentConnected = -1;
-
-          send(socket, MessageCode.FROM_CLIENT_SWITCH_TRACK, [tracksState.hoveredSwitch, newCurrentConnected]);
-        }
-      }}
-    />
+      onClick={() => handleClick(endConnection)}
+    />}
   </>;
 }
 

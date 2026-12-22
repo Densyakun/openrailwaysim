@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+﻿import { describe, expect, it } from "vitest";
 import { deserialize, trackTypeId } from "@/lib/game";
 import type { SerializableTrack } from "@/lib/tracks";
 import { connectTwoTracks, getPosition } from "@/lib/tracks";
-import { createAlignmentFromLineString } from "@/scripts/osmAlignment";
+import { createAlignmentFromLineString } from "@/lib/osmAlignment";
 import {
   buildLaneAlignments,
   buildLaneCoordinates,

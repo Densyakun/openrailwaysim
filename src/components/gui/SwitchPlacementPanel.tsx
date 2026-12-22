@@ -9,12 +9,18 @@ import { store, SerializableORSAppDataType, Path, PathValue } from '@/lib/game';
 import { socket } from '../Client';
 import { MessageCode, send } from '@/lib/ws';
 import { switchPlacementState } from '@/lib/client/switchPlacement';
+import { sceneVisibilityState } from '@/lib/client/sceneVisibility';
 import { tracksState } from '@/lib/client/tracks/store';
+import SceneVisibilityControls from './SceneVisibilityControls';
 
 export default function SwitchPlacementPanel() {
   const {
     isPlacing,
   } = useSnapshot(switchPlacementState);
+
+  React.useEffect(() => {
+    sceneVisibilityState.showTrackModels = true;
+  }, []);
 
   if (!isPlacing) {
     return <SwitchPlacementStart />;
@@ -40,6 +46,7 @@ function SwitchPlacementStart() {
       >
         敷設開始
       </Button>
+      <SceneVisibilityControls showTrackModels title="他の項目の表示" />
     </Stack>
   </Paper>;
 }
@@ -275,6 +282,7 @@ function SwitchPlacementEditor() {
       >
         敷設
       </Button>
+      <SceneVisibilityControls showTrackModels title="他の項目の表示" />
     </Stack>
   </Paper>;
 }

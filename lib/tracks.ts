@@ -235,6 +235,10 @@ export function getPosition(track: TrackShape, length: number, overrideGradients
   const rotation = new THREE.Euler(0, rotationY);
 
   if ((track as TransitionCurve).endPosition !== undefined) {
+    if (curveLength <= length) {
+      return cV((track as TransitionCurve).endPosition).applyEuler(rotation).add(cV(position))
+        .add(new THREE.Vector3(0, getHeight(length, gradientsToUse)));
+    }
     const i = Math.max(0, Math.min((track as TransitionCurve).transitionCurves.length - 1, Math.ceil(length * (track as TransitionCurve).transitionCurves.length / curveLength)));
     const transition = (track as TransitionCurve).transitionCurves[i];
     // TODO 位置が間違っている！（カクカクする）

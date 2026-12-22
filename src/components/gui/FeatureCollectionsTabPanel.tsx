@@ -17,6 +17,9 @@ import { lineString } from '@turf/helpers';
 import centroid from '@turf/centroid';
 import { point as turfPoint } from '@turf/helpers';
 import { SerializableTrack, Track, TransitionCurve, createStraightTrackFromLineStrings, getPosition } from '@/lib/tracks';
+import { generateTracksFromFeatureCollections } from '@/lib/featureCollectionTracks';
+import { clientState } from '@/lib/client/client';
+import { tracksState } from '@/lib/client/tracks/store';
 import { socket } from '../Client';
 import { store, serialize, trackTypeId } from '@/lib/game';
 import CurveEditMenu, { connectTwoStraightLinesWithCurve, updateAddingTracks } from './CurveEditMenu';
@@ -394,6 +397,37 @@ function MainMenu() {
         onUpdateSegmentList();
       }}>
         Create continuous tracks （選択された軌道を直線として平面曲線を作成する）
+      </Button>
+      <Button variant='contained' onClick={() => {
+        if (!socket || socket.readyState !== 1) return;
+        const visibleIds = clientState.visibleFeatureCollections;
+        const featureCollectionIds = visibleIds.length
+          ? [...visibleIds]
+          : Object.keys(store.data.featureCollections);
+        if (!window.confirm(
+          '既存の軌道・スイッチ・ホーム・ダイヤ・列車・造成・トンネルを削除し、表示中のFeature collectionsから軌道を自動生成します。よろしいですか？'
+        )) return;
+
+        const result = generateTracksFromFeatureCollections(store.data.featureCollections, {
+          originCoordinate: store.data.originCoordinate,
+          featureCollectionIds,
+        });
+
+        send(socket, MessageCode.FROM_CLIENT_SET_PROP, [["tracks"], result.tracks]);
+        send(socket, MessageCode.FROM_CLIENT_SET_PROP, [["switches"], result.switches]);
+        send(socket, MessageCode.FROM_CLIENT_SET_PROP, [["platforms"], {}]);
+        send(socket, MessageCode.FROM_CLIENT_SET_PROP, [["diagrams"], {}]);
+        send(socket, MessageCode.FROM_CLIENT_SET_PROP, [["trains"], {}]);
+        send(socket, MessageCode.FROM_CLIENT_SET_PROP, [["trainGroups"], {}]);
+        send(socket, MessageCode.FROM_CLIENT_SET_PROP, [["constructionZones"], {}]);
+        send(socket, MessageCode.FROM_CLIENT_SET_PROP, [["tunnels"], {}]);
+        tracksState.selectedTrackIds.splice(0);
+
+        window.alert(
+          `軌道を生成しました。features: ${result.featureCount}, chains: ${result.chainCount}, tracks: ${result.trackIds.length}, switches: ${result.switchCount}`
+        );
+      }}>
+        Feature collectionsから軌道を自動生成
       </Button>
       <Button variant='contained' disabled={!gisState.selectedFeatures.length} onClick={() => {
         const coordinatePairs: Position[] = [];

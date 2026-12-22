@@ -18,8 +18,6 @@ import {
 import { cleanupDependentData, deleteProp, setProp } from "./storeDependencies";
 import {
   encodeTerrainCsgCacheEntry,
-  exportTerrainCsgCache,
-  importTerrainCsgCache,
   TerrainCsgCacheSaveData,
 } from "./terrainCsgCache";
 import {
@@ -185,11 +183,8 @@ function saveData(name: string, terrainCsgCache?: TerrainCsgCacheSaveData): bool
   try {
     mkdirSync(path.dirname(filePath), { recursive: true });
     const newSaveData = getSaveData({ excludeShared: true });
-    if (terrainCsgCache) {
+    if (!newSaveData.terrainCsgCache?.entries.length && terrainCsgCache)
       newSaveData.terrainCsgCache = terrainCsgCache;
-      importTerrainCsgCache(terrainCsgCache);
-      resetTerrainCsgServerState();
-    }
     makeIncludesRelativeToSaveFile(newSaveData, filePath);
     writeFileSync(filePath, JSON.stringify(newSaveData), "utf8");
     console.log(`Data saved to ${filePath}`);
@@ -314,17 +309,12 @@ export async function setupServer(wss: WebSocketServer) {
     });
   }
 
-  function serializeStateWithCache() {
-    return {
-      ...serialize(orsAppDataTypeId, store.data),
-      terrainCsgCache: exportTerrainCsgCache(),
-    };
+  function serializeState() {
+    return serialize(orsAppDataTypeId, store.data);
   }
 
-  function broadcastSerializableState(includeTerrainCsgCache = false) {
-    const serializableGameState = includeTerrainCsgCache
-      ? serializeStateWithCache()
-      : serialize(orsAppDataTypeId, store.data);
+  function broadcastSerializableState() {
+    const serializableGameState = serializeState();
     wss.clients.forEach(client => {
       if (isMcpClient(client)) return;
       send(client, MessageCode.FROM_SERVER_STATE, serializableGameState);
@@ -510,11 +500,17 @@ export async function setupServer(wss: WebSocketServer) {
       send(ws, MessageCode.FROM_SERVER_AUTH_RESULT, true);
 
     if (!isMcp) {
-      send(ws, MessageCode.FROM_SERVER_STATE, serializeStateWithCache());
-      send(ws, MessageCode.FROM_SERVER_PROCEDURAL_JOB_STATE, getCurrentProceduralJobState());
+      try {
+        send(ws, MessageCode.FROM_SERVER_STATE, serializeState());
+        send(ws, MessageCode.FROM_SERVER_PROCEDURAL_JOB_STATE, getCurrentProceduralJobState());
 
-      send(ws, MessageCode.FROM_SERVER_CURRENT_SAVE, currentSaveName);
-      send(ws, MessageCode.FROM_SERVER_CURRENT_SAVE_URL, currentSaveUrl);
+        send(ws, MessageCode.FROM_SERVER_CURRENT_SAVE, currentSaveName);
+        send(ws, MessageCode.FROM_SERVER_CURRENT_SAVE_URL, currentSaveUrl);
+      } catch (error) {
+        console.error('Failed to send initial state:', error);
+        ws.close();
+        return;
+      }
     }
 
     broadcastUserList();
@@ -637,7 +633,7 @@ export async function setupServer(wss: WebSocketServer) {
             broadcastCurrentSave();
             broadcastCurrentSaveUrl();
             send(ws, MessageCode.FROM_SERVER_LOAD_COMPLETED);
-            broadcastSerializableState(true);
+            broadcastSerializableState();
           });
 
           messageEmitter.isInvalidMessage = false;
@@ -655,7 +651,7 @@ export async function setupServer(wss: WebSocketServer) {
             broadcastCurrentSave();
             broadcastCurrentSaveUrl();
             send(ws, MessageCode.FROM_SERVER_LOAD_SAVE_URL_RESULT, { ok: true, url });
-            broadcastSerializableState(true);
+            broadcastSerializableState();
           }).catch(error => {
             send(ws, MessageCode.FROM_SERVER_LOAD_SAVE_URL_RESULT, {
               ok: false,
@@ -749,7 +745,7 @@ export async function setupServer(wss: WebSocketServer) {
                 writeCurrentSave(currentSaveName);
                 broadcastCurrentSave();
                 broadcastCurrentSaveUrl();
-                broadcastSerializableState(true);
+                broadcastSerializableState();
                 result = { currentSave: currentSaveName, currentSaveUrl, summary: getSaveSummary() };
                 break;
               }
@@ -766,7 +762,7 @@ export async function setupServer(wss: WebSocketServer) {
                 writeCurrentSave("");
                 broadcastCurrentSave();
                 broadcastCurrentSaveUrl();
-                broadcastSerializableState(true);
+                broadcastSerializableState();
                 result = { currentSave: currentSaveName, currentSaveUrl: url, summary: getSaveSummary() };
                 break;
               }

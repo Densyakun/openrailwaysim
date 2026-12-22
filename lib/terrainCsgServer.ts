@@ -1,9 +1,10 @@
 import type * as THREE from 'three';
 import type { Position } from 'geojson';
+import { Worker } from 'node:worker_threads';
 import { store } from './game';
 import type { ConstructionTerrainBrush } from './constructionTerrain';
 import { createConstructionTerrainBrushes, createTunnelTerrainBrushes } from './constructionTerrain';
-import { evaluateTerrainCsg, SerializedCsgBrush, SerializedTerrainCsgResult } from './terrainCsg';
+import { SerializedCsgBrush, SerializedTerrainCsgResult } from './terrainCsg';
 import {
   getCachedTerrainCsg,
   pruneCachedTerrainCsg,
@@ -12,7 +13,11 @@ import {
 import { createTerrainCsgKey } from './terrainCsgKey';
 import { createTerrainNeighborEdges } from './terrainMesh';
 import { getTerrainTileSize, getTileBounds, getTileMatrix } from './terrainTiles';
-import type { HeightmapType } from './terrain';
+import { heightmapSize, type HeightmapType } from './terrain';
+import type {
+  TerrainCsgServerWorkerJob,
+  TerrainCsgServerWorkerMessage,
+} from './terrainCsgServerWorker';
 
 export type ServerTerrainCsgResult = {
   key: string;
@@ -22,6 +27,68 @@ export type ServerTerrainCsgResult = {
 
 const publishedBrushSignatures = new Map<string, string>();
 const inflight = new Map<string, Promise<ServerTerrainCsgResult | null>>();
+
+type PendingTerrainCsgJob = {
+  key: string;
+  resolve: (result: ServerTerrainCsgResult | null) => void;
+};
+
+let csgWorker: Worker | undefined;
+let nextWorkerJobId = 1;
+let activeWorkerJobId: number | null = null;
+const queuedWorkerJobs: TerrainCsgServerWorkerJob[] = [];
+const pendingWorkerJobs = new Map<number, PendingTerrainCsgJob>();
+
+function failWorker(error: unknown) {
+  console.error('Terrain CSG worker error:', error);
+  for (const pending of pendingWorkerJobs.values()) pending.resolve(null);
+  pendingWorkerJobs.clear();
+  queuedWorkerJobs.length = 0;
+  activeWorkerJobId = null;
+  const worker = csgWorker;
+  csgWorker = undefined;
+  if (worker) void worker.terminate();
+}
+
+function dispatchWorkerJobs() {
+  if (activeWorkerJobId !== null) return;
+  const job = queuedWorkerJobs.shift();
+  if (!job) return;
+
+  if (!csgWorker) {
+    const worker = new Worker(new URL('./terrainCsgServerWorkerBootstrap.mjs', import.meta.url));
+    worker.on('message', (message: TerrainCsgServerWorkerMessage) => {
+      if (typeof message?.id !== 'number') return;
+      const pending = pendingWorkerJobs.get(message.id);
+      if (!pending) return;
+      pendingWorkerJobs.delete(message.id);
+      activeWorkerJobId = null;
+
+      if (message.error || message.skipped || !message.result) {
+        if (message.error) console.error('Failed to evaluate terrain CSG:', message.error);
+        pending.resolve(null);
+      } else {
+        setCachedTerrainCsg(pending.key, message.result);
+        pending.resolve({
+          key: pending.key,
+          result: message.result,
+          durationMs: message.durationMs,
+        });
+      }
+      dispatchWorkerJobs();
+    });
+    worker.on('error', failWorker);
+    worker.on('exit', code => {
+      if (csgWorker !== worker) return;
+      csgWorker = undefined;
+      if (code !== 0) failWorker(new Error(`worker exited with code ${code}`));
+    });
+    csgWorker = worker;
+  }
+
+  activeWorkerJobId = job.id;
+  csgWorker.postMessage(job);
+}
 
 function serializeGeometry(geometry: THREE.BufferGeometry): SerializedCsgBrush['cut'] {
   const position = geometry.getAttribute('position');
@@ -54,8 +121,15 @@ function collectBrushes() {
   ];
 }
 
-function cloneHeightmap(heightmap: HeightmapType): HeightmapType {
-  return heightmap.map(row => (Array.isArray(row) ? [...row] : row));
+function serializeHeightmap(heightmap: HeightmapType) {
+  const values = new Float32Array(heightmapSize * heightmapSize);
+  for (let y = 0; y < heightmapSize; y++) {
+    for (let x = 0; x < heightmapSize; x++) {
+      const value = heightmap[y]?.[x];
+      values[y * heightmapSize + x] = value === null || value === undefined ? NaN : value;
+    }
+  }
+  return values;
 }
 
 function pruneZoneCache(zoneId: string, signature?: string) {
@@ -149,35 +223,24 @@ export function requestTerrainCsgOnServer(
 
   const terrainSize = getTerrainTileSize(tileY);
   const inverseMatrix = getTileMatrix(tileX, tileY, data.originCoordinate).invert().elements.slice();
-  const heightmapSnapshot = cloneHeightmap(heightmap);
   const edges = createTerrainNeighborEdges(eastHeightmap, southHeightmap, southeastHeightmap);
   const brushPayloads = tileBrushes.map(serializeBrush);
 
   const promise = new Promise<ServerTerrainCsgResult | null>(resolve => {
-    setTimeout(() => {
-      try {
-        const startedAt = performance.now();
-        const result = evaluateTerrainCsg(
-          heightmapSnapshot,
-          terrainSize,
-          inverseMatrix,
-          brushPayloads,
-          step,
-          edges,
-        );
-        const durationMs = performance.now() - startedAt;
-        if (!result) {
-          resolve(null);
-          return;
-        }
-
-        setCachedTerrainCsg(key, result);
-        resolve({ key, result, durationMs });
-      } catch (error) {
-        console.error('Failed to evaluate terrain CSG:', error);
-        resolve(null);
-      }
-    }, 0);
+    const id = nextWorkerJobId++;
+    pendingWorkerJobs.set(id, { key, resolve });
+    queuedWorkerJobs.push({
+      id,
+      key,
+      heightmap: serializeHeightmap(heightmap),
+      heightmapSize,
+      terrainSize,
+      inverseMatrix,
+      brushes: brushPayloads,
+      step,
+      edges,
+    });
+    dispatchWorkerJobs();
   });
 
   inflight.set(key, promise);

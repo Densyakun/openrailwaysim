@@ -9,7 +9,6 @@ import { useSnapshot } from "valtio"
 import { terrainsState } from "@/lib/client/terrains"
 import { guiState } from "@/lib/client/gui"
 import { Html, MeshDiscardMaterial, Plane } from "@react-three/drei"
-import { store } from "@/lib/game"
 import { useSceneVisibility } from "@/lib/client/sceneVisibility"
 import { getRelativePosition, getRotation } from "@/lib/gis"
 import {
@@ -30,6 +29,7 @@ import {
 import { Position } from "geojson"
 import { measurePerformance } from "@/lib/client/performance"
 import { useStoreData } from "@/lib/client/useStoreData";
+import { isCameraMoving } from './cameras-and-controls/cameraMotion';
 
 function getTileMatrix(tileX: number, tileY: number, originCoordinate: Position) {
   const coordinate = merc.ll([tileX * 256, tileY * 256], terrainZoom)
@@ -172,36 +172,49 @@ function TerrainTile({
     }
 
     let cancelled = false;
-    const tileMatrix = getTileMatrix(tileX, tileY, originCoordinate);
-    const inverseMatrix = tileMatrix.clone().invert().elements.slice();
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
-    void requestTerrainCsg({
-      tileX,
-      tileY,
-      heightmap,
-      eastHeightmap,
-      southHeightmap,
-      southeastHeightmap,
-      terrainSize,
-      step: lodStep,
-      inverseMatrix,
-      brushes: brushes.map(brush => ({ id: brush.zoneId, signature: brush.signature })),
-    }).then(result => {
-      if (cancelled || !result) return;
+    const request = () => {
+      if (cancelled) return;
+      if (isCameraMoving()) {
+        timeoutId = setTimeout(request, 250);
+        return;
+      }
 
-      measurePerformance("Terrain CSG geometry", () => {
-        const geometry = new THREE.BufferGeometry();
-        geometry.setAttribute('position', new THREE.BufferAttribute(result.position, 3));
-        geometry.setAttribute('uv', new THREE.BufferAttribute(result.uv, 2));
-        geometry.setAttribute('normal', new THREE.BufferAttribute(result.normal, 3));
-        setCsgGeometry(geometry);
+      const tileMatrix = getTileMatrix(tileX, tileY, originCoordinate);
+      const inverseMatrix = tileMatrix.clone().invert().elements.slice();
+
+      void requestTerrainCsg({
+        tileX,
+        tileY,
+        heightmap,
+        eastHeightmap,
+        southHeightmap,
+        southeastHeightmap,
+        terrainSize,
+        step: lodStep,
+        inverseMatrix,
+        brushes: brushes.map(brush => ({ id: brush.zoneId, signature: brush.signature })),
+      }).then(result => {
+        if (cancelled || !result) return;
+
+        measurePerformance("Terrain CSG geometry", () => {
+          const geometry = new THREE.BufferGeometry();
+          geometry.setAttribute('position', new THREE.BufferAttribute(result.position, 3));
+          geometry.setAttribute('uv', new THREE.BufferAttribute(result.uv, 2));
+          geometry.setAttribute('normal', new THREE.BufferAttribute(result.normal, 3));
+          setCsgGeometry(geometry);
+        });
+      }).catch(error => {
+        console.error('地形CSGの適用に失敗しました', error);
       });
-    }).catch(error => {
-      console.error('地形CSGの適用に失敗しました', error);
-    });
+    };
+
+    timeoutId = setTimeout(request, 100);
 
     return () => {
       cancelled = true;
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
     };
   }, [
     hidden,

@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame, useThree } from '@react-three/fiber';
 import { cameraControlsState } from './cameras-and-controls/CameraControls';
+import { measurePerformance } from '@/lib/client/performance';
 
 /**
  * カメラ位置または注視点から一定距離以内にあるIDだけを返す。
@@ -10,6 +11,7 @@ import { cameraControlsState } from './cameras-and-controls/CameraControls';
 export function useDistanceCulling(
   positions: { [id: string]: THREE.Vector3 | null | undefined },
   distance: number,
+  name = "Distance culling",
 ) {
   const camera = useThree(state => state.camera);
   const [visibleIds, setVisibleIds] = useState<Set<string>>(() => new Set());
@@ -70,34 +72,36 @@ export function useDistanceCulling(
     };
 
     // ズームアウト時は画面内の範囲に合わせてカリング距離を広げる
-    const effectiveDistance = Math.max(distance, viewExtent * 0.8);
-    const distanceSquared = effectiveDistance * effectiveDistance;
-    const next = new Set<string>();
-    for (const [id, position] of Object.entries(positionsRef.current)) {
-      if (!position) {
-        next.add(id);
-        continue;
+    measurePerformance(name, () => {
+      const effectiveDistance = Math.max(distance, viewExtent * 0.8);
+      const distanceSquared = effectiveDistance * effectiveDistance;
+      const next = new Set<string>();
+      for (const [id, position] of Object.entries(positionsRef.current)) {
+        if (!position) {
+          next.add(id);
+          continue;
+        }
+        const cameraDx = camera.position.x - position.x;
+        const cameraDz = camera.position.z - position.z;
+        const targetDx = target.x - position.x;
+        const targetDz = target.z - position.z;
+        const nearestDistanceSquared = Math.min(
+          cameraDx * cameraDx + cameraDz * cameraDz,
+          targetDx * targetDx + targetDz * targetDz,
+        );
+        if (nearestDistanceSquared <= distanceSquared) next.add(id);
       }
-      const cameraDx = camera.position.x - position.x;
-      const cameraDz = camera.position.z - position.z;
-      const targetDx = target.x - position.x;
-      const targetDz = target.z - position.z;
-      const nearestDistanceSquared = Math.min(
-        cameraDx * cameraDx + cameraDz * cameraDz,
-        targetDx * targetDx + targetDz * targetDz,
-      );
-      if (nearestDistanceSquared <= distanceSquared) next.add(id);
-    }
 
-    const activeIds = initializedRef.current ? visibleIdsRef.current : new Set<string>();
-    const changed = !initializedRef.current
-      || activeIds.size !== next.size
-      || Array.from(next).some(id => !activeIds.has(id));
-    initializedRef.current = true;
-    if (changed) {
-      visibleIdsRef.current = next;
-      setVisibleIds(next);
-    }
+      const activeIds = initializedRef.current ? visibleIdsRef.current : new Set<string>();
+      const changed = !initializedRef.current
+        || activeIds.size !== next.size
+        || Array.from(next).some(id => !activeIds.has(id));
+      initializedRef.current = true;
+      if (changed) {
+        visibleIdsRef.current = next;
+        setVisibleIds(next);
+      }
+    });
   });
 
   return visibleIds;

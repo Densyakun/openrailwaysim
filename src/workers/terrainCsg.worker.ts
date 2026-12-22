@@ -61,6 +61,7 @@ self.onmessage = (event: MessageEvent<WorkerMessage>) => {
     }
 
     try {
+      const startedAt = performance.now();
       const heightmap = deserializeHeightmap(message.heightmap, message.heightmapSize);
       const selected = message.brushIds
         .map(id => brushes.get(id))
@@ -78,14 +79,21 @@ self.onmessage = (event: MessageEvent<WorkerMessage>) => {
           southeast: Number.isNaN(message.southeastCorner) ? undefined : message.southeastCorner,
         },
       );
+      const durationMs = performance.now() - startedAt;
 
       if (!result) {
-        self.postMessage({ type: 'result', id: message.id, revision: message.revision, skipped: true });
+        self.postMessage({
+          type: 'result',
+          id: message.id,
+          revision: message.revision,
+          skipped: true,
+          durationMs,
+        });
         return;
       }
 
       self.postMessage(
-        { type: 'result', id: message.id, revision: message.revision, ...result },
+        { type: 'result', id: message.id, revision: message.revision, durationMs, ...result },
         [result.position.buffer, result.uv.buffer, result.normal.buffer],
       );
     } catch (error) {

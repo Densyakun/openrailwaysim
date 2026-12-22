@@ -5,7 +5,7 @@ import EditIcon from '@mui/icons-material/Edit';
 import SaveIcon from '@mui/icons-material/Save';
 import { Button, IconButton, List, ListItem, ListItemText, Stack, TextField, Tooltip } from '@mui/material';
 import * as React from 'react';
-import { Control, Controller, DefaultValues, FieldErrors, UseFormReturn, useForm } from 'react-hook-form';
+import { Control, Controller, DefaultValues, FieldErrors, FieldPath, UseFormReturn, useForm } from 'react-hook-form';
 import { socket } from '../Client';
 import { MessageCode, send } from '@/lib/ws';
 import { Path, SerializableORSAppDataType } from '@/lib/game';
@@ -15,10 +15,10 @@ export default function DataMenu<FormValues extends { id: string }>({
   getValueOnEdit,
   titleElement,
   objectKey,
-  getSaveValueOnEdit,
   objects,
   valueControllers,
   listItemButtons,
+  listToolbar,
   handleSubmit: handleSubmit_,
   handleDelete: handleDelete_,
   showDefaultAddButton = true,
@@ -31,17 +31,18 @@ export default function DataMenu<FormValues extends { id: string }>({
   getValueOnEdit?: (newEditingId: string) => FormValues;
   titleElement: (adding: boolean, editingId: string) => JSX.Element;
   objectKey?: string;
-  getSaveValueOnEdit?: (inputs: FormValues) => any;
-  objects: {};
+  getSaveValueOnEdit?: (inputs: FormValues) => unknown;
+  objects: Record<string, unknown>;
   valueControllers?: (control: Control<FormValues>, errors: FieldErrors<FormValues>, form: UseFormReturn<FormValues>) => JSX.Element;
   listItemButtons?: (id: string) => JSX.Element;
+  listToolbar?: React.ReactNode;
   handleSubmit?: (inputs: FormValues, editingId: string) => void;
   handleDelete?: (id: string) => void;
   showDefaultAddButton?: boolean;
   showDefaultEditButton?: boolean;
   selectedId?: string;
   onItemClick?: (id: string) => void;
-  getSecondaryText?: (id: string, obj: any) => string;
+  getSecondaryText?: (id: string, obj: unknown) => string;
 }) {
   const form = useForm<FormValues>({
     defaultValues,
@@ -91,7 +92,7 @@ export default function DataMenu<FormValues extends { id: string }>({
             }))}>
               <Stack spacing={1}>
                 <Controller
-                  name={"id" as any}
+                  name={"id" as FieldPath<FormValues>}
                   control={control}
                   rules={{
                     required: true, validate: value =>
@@ -113,16 +114,21 @@ export default function DataMenu<FormValues extends { id: string }>({
           </>
           :
           <>
-            {getValueOnEdit && showDefaultAddButton &&
-              <Button variant="contained" startIcon={<AddIcon />} onClick={() => {
-                setAdding(true);
-                reset(defaultValues);
-              }}>
-                Add
-              </Button>
+            {(getValueOnEdit && showDefaultAddButton || listToolbar) &&
+              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                {getValueOnEdit && showDefaultAddButton &&
+                  <Button variant="contained" startIcon={<AddIcon />} onClick={() => {
+                    setAdding(true);
+                    reset(defaultValues);
+                  }}>
+                    Add
+                  </Button>
+                }
+                {listToolbar}
+              </Stack>
             }
             <List
-              sx={{ width: '100%', maxWidth: 360, bgcolor: 'background.paper' }}
+              sx={{ width: '100%', maxWidth: 420, bgcolor: 'background.paper' }}
             >
               {Object.keys(objects).map(id => {
                 const isSelected = selectedId === id;
@@ -131,6 +137,8 @@ export default function DataMenu<FormValues extends { id: string }>({
                     key={id}
                     onClick={onItemClick ? () => onItemClick(id) : undefined}
                     sx={{
+                      gap: 0.5,
+                      pr: 1,
                       cursor: onItemClick ? 'pointer' : 'default',
                       bgcolor: isSelected ? 'rgba(25, 118, 210, 0.16)' : 'transparent',
                       '&:hover': {
@@ -139,35 +147,37 @@ export default function DataMenu<FormValues extends { id: string }>({
                           : 'transparent',
                       }
                     }}
-                    secondaryAction={
-                      <>
-                        {listItemButtons && listItemButtons(id)}
-                        {showDefaultEditButton &&
-                          <Tooltip title="Edit" disableInteractive>
-                            <IconButton edge="end" onClick={(e) => {
-                              e.stopPropagation();
-                              setEditingId(id);
-                            }}>
-                              <EditIcon />
-                            </IconButton>
-                          </Tooltip>
-                        }
-                        <Tooltip title="Delete" disableInteractive>
-                          <IconButton edge="end" onClick={handleDelete_ ? ((e) => {
+                  >
+                    <ListItemText
+                      primary={id}
+                      secondary={getSecondaryText ? getSecondaryText(id, objects[id]) : undefined}
+                      sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
+                    />
+                    <Stack direction="row" spacing={0} alignItems="center" sx={{ flexShrink: 0 }}>
+                      {listItemButtons && listItemButtons(id)}
+                      {showDefaultEditButton &&
+                        <Tooltip title="Edit" disableInteractive>
+                          <IconButton edge="end" onClick={(e) => {
                             e.stopPropagation();
-                            handleDelete_(id);
-                          }) : ((e) => {
-                            e.stopPropagation();
-                            if (typeof objectKey !== "undefined")
-                              send(socket, MessageCode.FROM_CLIENT_DELETE_PROP, [objectKey, id] as Path<SerializableORSAppDataType>);
-                          })}>
-                            <DeleteIcon />
+                            setEditingId(id);
+                          }}>
+                            <EditIcon />
                           </IconButton>
                         </Tooltip>
-                      </>
-                    }
-                  >
-                    <ListItemText primary={id} secondary={getSecondaryText ? getSecondaryText(id, (objects as any)[id]) : undefined} />
+                      }
+                      <Tooltip title="Delete" disableInteractive>
+                        <IconButton edge="end" onClick={handleDelete_ ? ((e) => {
+                          e.stopPropagation();
+                          handleDelete_(id);
+                        }) : ((e) => {
+                          e.stopPropagation();
+                          if (typeof objectKey !== "undefined")
+                            send(socket, MessageCode.FROM_CLIENT_DELETE_PROP, [objectKey, id] as Path<SerializableORSAppDataType>);
+                        })}>
+                          <DeleteIcon />
+                        </IconButton>
+                      </Tooltip>
+                    </Stack>
                   </ListItem>
                 )
               })}

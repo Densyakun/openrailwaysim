@@ -178,7 +178,7 @@ export default function ConstructionZones() {
     return positions;
   }, [constructionZones, tracks]);
 
-  const visibleZoneIds = useDistanceCulling(zonePositions, CONSTRUCTION_VISIBLE_DISTANCE);
+  const visibleZoneIds = useDistanceCulling(zonePositions, CONSTRUCTION_VISIBLE_DISTANCE, "Construction culling");
   const zoneIds = useMemo(
     () => Object.keys(constructionZones).filter(id =>
       visibleZoneIds.has(id) || id === selectedZoneId

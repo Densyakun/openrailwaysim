@@ -92,6 +92,7 @@ export type MessageValueMap = {
     entry?: TerrainCsgCacheEntry;
     skipped?: boolean;
     error?: string;
+    durationMs?: number;
   };
   [MessageCode.FROM_CLIENT_PROCEDURAL_JOB_REQUEST]: {
     procedure: string;

@@ -138,7 +138,7 @@ export default function Tunnels() {
     return positions;
   }, [tunnels, tracks]);
 
-  const visibleTunnelIds = useDistanceCulling(tunnelPositions, TUNNEL_VISIBLE_DISTANCE);
+  const visibleTunnelIds = useDistanceCulling(tunnelPositions, TUNNEL_VISIBLE_DISTANCE, "Tunnel culling");
   const tunnelIds = useMemo(
     () => Object.keys(tunnels).filter(id =>
       visibleTunnelIds.has(id) || id === selectedTunnelId

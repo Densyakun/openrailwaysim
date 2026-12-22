@@ -7,10 +7,12 @@ import { camerasState } from './Cameras'
 import { useFrame, useThree } from '@react-three/fiber'
 import { trainsTabPanelState } from '@/lib/client/trains'
 import { guiState } from '@/lib/client/gui'
+import { measurePerformance } from '@/lib/client/performance'
 import {
   clear2DNavigationNorthUpRequest,
   consume2DNavigationNorthUpRequest,
 } from './camera2DNavigation'
+import { markCameraMovement } from './cameraMotion'
 
 export type ControlsRefs = {
   [key: string]: OrbitControlsImpl
@@ -52,6 +54,11 @@ export default function CameraControls() {
   const lastTarget = React.useRef(new THREE.Vector3());
   const topDownHeightRef = React.useRef(0);
   const rotation2DAngleRef = React.useRef(0);
+  const lastCameraMotionRef = React.useRef<{
+    position: THREE.Vector3;
+    target: THREE.Vector3;
+    zoom: number;
+  } | null>(null);
   const is2DEditingRef = React.useRef(false);
   is2DEditingRef.current = is2DEditing;
 
@@ -77,6 +84,7 @@ export default function CameraControls() {
       const deltaX = event.clientX - lastX;
       lastX = event.clientX;
       rotation2DAngleRef.current -= deltaX * 0.01;
+      markCameraMovement();
       event.preventDefault();
       event.stopPropagation();
     };
@@ -114,6 +122,7 @@ export default function CameraControls() {
   }, [activeControlsKey]);
 
   const syncTarget = React.useCallback((controls: OrbitControlsImpl | MapControlsImpl) => {
+    if (lastTarget.current.distanceToSquared(controls.target) < 1e-8) return;
     lastTarget.current.copy(controls.target);
     cameraControlsState.target = controls.target.clone();
   }, []);
@@ -181,45 +190,70 @@ export default function CameraControls() {
   }, [isPreviewMode, activeControlsKey, camera, getActiveControls]);
 
   useFrame(() => {
-    const controls = getActiveControls();
-    if (controls) syncTarget(controls);
+    measurePerformance("Camera update", () => {
+      const controls = getActiveControls();
+      if (controls) syncTarget(controls);
 
-    if (!is2DEditing) {
-      topDownHeightRef.current = 0;
-      rotation2DAngleRef.current = 0;
-      clear2DNavigationNorthUpRequest();
-      return;
-    }
+      const activeCamera = cameraRefs[mainCameraKey] as (THREE.Camera & { zoom?: number }) | undefined;
+      const checkCameraMovement = () => {
+        if (!controls || !activeCamera) return;
+        const previous = lastCameraMotionRef.current;
+        const zoom = activeCamera.zoom ?? 1;
+        if (
+          !previous
+          || previous.position.distanceToSquared(activeCamera.position) > 1e-6
+          || previous.target.distanceToSquared(controls.target) > 1e-6
+          || Math.abs(previous.zoom - zoom) > 1e-6
+        ) {
+          lastCameraMotionRef.current = {
+            position: activeCamera.position.clone(),
+            target: controls.target.clone(),
+            zoom,
+          };
+          markCameraMovement();
+        }
+      };
 
-    if (consume2DNavigationNorthUpRequest()) {
-      rotation2DAngleRef.current = 0;
-    }
+      if (!is2DEditing) {
+        topDownHeightRef.current = 0;
+        rotation2DAngleRef.current = 0;
+        clear2DNavigationNorthUpRequest();
+        checkCameraMovement();
+        return;
+      }
 
-    const orthographicCamera = cameraRefs["orthographicCamera"] as THREE.OrthographicCamera | undefined;
-    if (!orthographicCamera || !controls) return;
+      if (consume2DNavigationNorthUpRequest()) {
+        rotation2DAngleRef.current = 0;
+        markCameraMovement();
+      }
 
-    // 2D編集では常に真上から北を画面上方向にして表示する
-    if (topDownHeightRef.current <= 0) {
-      const perspectiveCamera = cameraRefs["perspectiveCamera"] as THREE.PerspectiveCamera | undefined;
-      topDownHeightRef.current = Math.max(
-        100,
-        perspectiveCamera ? perspectiveCamera.position.distanceTo(lastTarget.current) : 1000,
+      const orthographicCamera = cameraRefs["orthographicCamera"] as THREE.OrthographicCamera | undefined;
+      if (!orthographicCamera || !controls) return;
+
+      // 2D編雁E��は常に真上から北を画面上方向にして表示する
+      if (topDownHeightRef.current <= 0) {
+        const perspectiveCamera = cameraRefs["perspectiveCamera"] as THREE.PerspectiveCamera | undefined;
+        topDownHeightRef.current = Math.max(
+          100,
+          perspectiveCamera ? perspectiveCamera.position.distanceTo(lastTarget.current) : 1000,
+        );
+      }
+
+      // 真上から�E視点を維持したまま、水平面冁E��回転できるようにする
+      orthographicCamera.up.set(0, 0, -1).applyAxisAngle(
+        new THREE.Vector3(0, 1, 0),
+        rotation2DAngleRef.current,
       );
-    }
-
-    // 真上からの視点を維持したまま、水平面内で回転できるようにする
-    orthographicCamera.up.set(0, 0, -1).applyAxisAngle(
-      new THREE.Vector3(0, 1, 0),
-      rotation2DAngleRef.current,
-    );
-    const target = controls.target;
-    orthographicCamera.position.set(
-      target.x,
-      target.y + topDownHeightRef.current,
-      target.z,
-    );
-    orthographicCamera.lookAt(target);
-    orthographicCamera.updateMatrixWorld();
+      const target = controls.target;
+      orthographicCamera.position.set(
+        target.x,
+        target.y + topDownHeightRef.current,
+        target.z,
+      );
+      orthographicCamera.lookAt(target);
+      orthographicCamera.updateMatrixWorld();
+      checkCameraMovement();
+    });
   });
 
   const controlsMouseButtons = is2DEditing
@@ -258,6 +292,7 @@ export default function CameraControls() {
       zoomSpeed={5}
       minDistance={1}
       enableRotate={!is2DEditing}
+      zoomToCursor={is2DEditing}
       mouseButtons={controlsMouseButtons}
       touches={controlsTouches}
       screenSpacePanning={is2DEditing || !isPreviewMode}
@@ -271,6 +306,7 @@ export default function CameraControls() {
       zoomSpeed={5}
       minDistance={1}
       enableRotate={!is2DEditing}
+      zoomToCursor={is2DEditing}
       mouseButtons={controlsMouseButtons}
       touches={controlsTouches}
       screenSpacePanning={is2DEditing || !isPreviewMode}

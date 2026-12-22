@@ -2,7 +2,7 @@ import { clientState } from '@/lib/client/client';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import PlaceIcon from '@mui/icons-material/Place';
 import VisibilityIcon from '@mui/icons-material/Visibility';
-import VisibilityOffIcon from '@mui/icons-material/VisibilityOff';
+import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined';
 import { Button, IconButton, Paper, Stack, TextField, Tooltip, Typography } from '@mui/material';
 import { Controller } from 'react-hook-form';
 import { useSnapshot } from 'valtio';
@@ -63,12 +63,29 @@ export default function FeatureCollectionTable() {
         value: JSON.parse(value),
       })}
       objects={featureCollections}
+      listToolbar={<>
+        <Button variant="outlined" size="small" startIcon={<VisibilityIcon />} onClick={() => {
+          const ids = Object.keys(store.data.featureCollections);
+          clientState.visibleFeatureCollections.splice(
+            0,
+            clientState.visibleFeatureCollections.length,
+            ...ids,
+          );
+        }}>
+          すべて表示
+        </Button>
+        <Button variant="outlined" size="small" startIcon={<VisibilityOffOutlinedIcon />} onClick={() => {
+          clientState.visibleFeatureCollections.splice(0);
+        }}>
+          すべて非表示
+        </Button>
+      </>}
       valueControllers={(control, errors) =>
         <Controller
           name="value"
           control={control}
           rules={{
-            required: true, validate: (value, formValues) => {
+            required: true, validate: (value) => {
               try {
                 const json = JSON.parse(value)
                 if (!Array.isArray(json.features)) return false
@@ -83,7 +100,7 @@ export default function FeatureCollectionTable() {
       }
       listItemButtons={id =>
         <>
-          <Tooltip title="Change visibility">
+          <Tooltip title="Change visibility" disableInteractive>
             <IconButton edge="end" onClick={() => {
               const index = clientState.visibleFeatureCollections.indexOf(id);
               if (index === -1)
@@ -91,10 +108,10 @@ export default function FeatureCollectionTable() {
               else
                 clientState.visibleFeatureCollections.splice(index, 1);
             }}>
-              {visibleFeatureCollections.includes(id) ? <VisibilityIcon /> : <VisibilityOffIcon />}
+              {visibleFeatureCollections.includes(id) ? <VisibilityIcon /> : <VisibilityOffOutlinedIcon />}
             </IconButton>
           </Tooltip>
-          <Tooltip title="Move camera to object">
+          <Tooltip title="Move camera to object" disableInteractive>
             <IconButton edge="end" onClick={() => {
               const featureCollection = store.data.featureCollections[id].value
               if (!featureCollection.features.length) return

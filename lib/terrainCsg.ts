@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { MeshBVH } from 'three-mesh-bvh';
 import { ADDITION, Brush, Evaluator, INTERSECTION, SUBTRACTION } from 'three-bvh-csg';
 import { HeightmapType, heightmapSize } from './terrain';
 import { buildTerrainSolidGeometry, TerrainNeighborEdges } from './terrainMesh';
@@ -21,8 +22,93 @@ function deserializeGeometry(data: SerializedGeometry) {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(data.position, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(data.uv, 2));
-  geometry.computeVertexNormals();
   return geometry;
+}
+
+const degenerateTriangleArea = 1e-6;
+
+function isDegenerateTriangle(
+  position: THREE.BufferAttribute,
+  a: number,
+  b: number,
+  c: number,
+) {
+  const ax = position.getX(a);
+  const ay = position.getY(a);
+  const az = position.getZ(a);
+  const bx = position.getX(b);
+  const by = position.getY(b);
+  const bz = position.getZ(b);
+  const cx = position.getX(c);
+  const cy = position.getY(c);
+  const cz = position.getZ(c);
+
+  if (!Number.isFinite(ax + ay + az + bx + by + bz + cx + cy + cz)) return true;
+
+  const abx = bx - ax;
+  const aby = by - ay;
+  const abz = bz - az;
+  const acx = cx - ax;
+  const acy = cy - ay;
+  const acz = cz - az;
+  const nx = aby * acz - abz * acy;
+  const ny = abz * acx - abx * acz;
+  const nz = abx * acy - aby * acx;
+  const area = Math.hypot(nx, ny, nz) * 0.5;
+  return !(area > degenerateTriangleArea);
+}
+
+function removeDegenerateTriangles(geometry: THREE.BufferGeometry) {
+  const position = geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+  if (!position) return geometry;
+
+  const index = geometry.getIndex();
+  const triangleCount = Math.floor((index ? index.count : position.count) / 3);
+  const keptTriangles: [number, number, number][] = [];
+
+  for (let triangle = 0; triangle < triangleCount; triangle++) {
+    const a = index ? index.getX(triangle * 3) : triangle * 3;
+    const b = index ? index.getX(triangle * 3 + 1) : triangle * 3 + 1;
+    const c = index ? index.getX(triangle * 3 + 2) : triangle * 3 + 2;
+    if (isDegenerateTriangle(position, a, b, c)) continue;
+    keptTriangles.push([a, b, c]);
+  }
+
+  if (keptTriangles.length === triangleCount) return geometry;
+
+  const result = new THREE.BufferGeometry();
+  for (const name of Object.keys(geometry.attributes)) {
+    const source = geometry.getAttribute(name) as THREE.BufferAttribute;
+    if (!source) continue;
+    const itemSize = source.itemSize;
+    const sourceArray = source.array as ArrayLike<number>;
+    const array = new Float32Array(keptTriangles.length * 3 * itemSize);
+    let offset = 0;
+    for (const triangle of keptTriangles) {
+      for (const vertexIndex of triangle) {
+        for (let component = 0; component < itemSize; component++)
+          array[offset++] = sourceArray[vertexIndex * itemSize + component];
+      }
+    }
+    result.setAttribute(name, new THREE.BufferAttribute(array, itemSize));
+  }
+
+  return result;
+}
+
+function createBrush(geometry: THREE.BufferGeometry) {
+  if (!geometry.index) {
+    const vertexCount = geometry.getAttribute('position')?.count ?? 0;
+    const IndexArray = vertexCount > 65535 ? Uint32Array : Uint16Array;
+    const indices = new IndexArray(vertexCount);
+    for (let index = 0; index < vertexCount; index++) indices[index] = index;
+    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  }
+  geometry.boundsTree = new MeshBVH(geometry, {
+    maxLeafTris: 3,
+    verbose: false,
+  });
+  return new Brush(geometry);
 }
 
 function stripSlabFaces(
@@ -85,6 +171,7 @@ export function evaluateTerrainCsg(
 ): SerializedTerrainCsgResult | null {
   const baseGeometry = buildTerrainSolidGeometry(heightmap, terrainSize, step, edges);
   if (!baseGeometry) return null;
+  baseGeometry.deleteAttribute('normal');
 
   let minHeight = Infinity;
   let maxHeight = -Infinity;
@@ -101,17 +188,24 @@ export function evaluateTerrainCsg(
   const inverse = new THREE.Matrix4().fromArray(inverseMatrix);
   const evaluator = new Evaluator();
   evaluator.useGroups = false;
+  evaluator.attributes = ['position', 'uv'];
 
-  let current = new Brush(baseGeometry);
+  let current = createBrush(baseGeometry);
 
   const evaluate = (
     geometry: THREE.BufferGeometry,
     operation: typeof SUBTRACTION | typeof ADDITION,
   ) => {
-    const brushMesh = new Brush(geometry);
+    const brushMesh = createBrush(geometry);
     const next = evaluator.evaluate(current, brushMesh, operation);
     if (current.geometry !== baseGeometry) current.geometry.dispose();
-    current = next;
+    const sanitized = removeDegenerateTriangles(next.geometry);
+    if (sanitized !== next.geometry) {
+      next.geometry.dispose();
+      current = createBrush(sanitized);
+    } else {
+      current = createBrush(next.geometry);
+    }
   };
 
   const clippingBottom = minHeight - 1001;
@@ -127,30 +221,40 @@ export function evaluateTerrainCsg(
     box.computeVertexNormals();
     const clipEvaluator = new Evaluator();
     clipEvaluator.useGroups = false;
-    const clipped = clipEvaluator.evaluate(new Brush(geometry), new Brush(box), INTERSECTION).geometry;
+    clipEvaluator.attributes = ['position', 'uv'];
+    const clipped = clipEvaluator.evaluate(createBrush(geometry), createBrush(box), INTERSECTION).geometry;
     box.dispose();
-    return clipped;
+    const sanitized = removeDegenerateTriangles(clipped);
+    if (sanitized !== clipped) clipped.dispose();
+    return sanitized;
   };
 
   for (const brush of brushes) {
     if (brush.cut) {
-      const local = deserializeGeometry(brush.cut).applyMatrix4(inverse);
-      const geometry = clipToTile(local);
-      local.dispose();
+      const local = deserializeGeometry(brush.cut);
+      local.applyMatrix4(inverse);
+      const sanitizedLocal = removeDegenerateTriangles(local);
+      if (sanitizedLocal !== local) local.dispose();
+      const geometry = clipToTile(sanitizedLocal);
+      sanitizedLocal.dispose();
       if (geometry.getAttribute('position')?.count) evaluate(geometry, SUBTRACTION);
       geometry.dispose();
     }
 
     if (brush.fill) {
-      const local = deserializeGeometry(brush.fill).applyMatrix4(inverse);
-      const geometry = clipToTile(local);
-      local.dispose();
+      const local = deserializeGeometry(brush.fill);
+      local.applyMatrix4(inverse);
+      const sanitizedLocal = removeDegenerateTriangles(local);
+      if (sanitizedLocal !== local) local.dispose();
+      const geometry = clipToTile(sanitizedLocal);
+      sanitizedLocal.dispose();
       if (geometry.getAttribute('position')?.count) evaluate(geometry, ADDITION);
       geometry.dispose();
     }
   }
 
-  let geometry = current.geometry;
+  let geometry = removeDegenerateTriangles(current.geometry);
+  if (geometry !== current.geometry) current.geometry.dispose();
   if (geometry.index) geometry = geometry.toNonIndexed();
   if (!geometry.getAttribute('normal')) geometry.computeVertexNormals();
 

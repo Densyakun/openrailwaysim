@@ -1,9 +1,9 @@
 import * as React from 'react'
 import * as THREE from 'three'
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { Environment, Sky } from '@react-three/drei'
 import FollowCamera, { state as followCameraState } from './cameras-and-controls/FollowCamera'
-import { useSnapshot } from 'valtio'
+import { subscribe, useSnapshot } from 'valtio'
 import { guiState, lightingIsForEditing } from '@/lib/client/gui'
 import { lightingState } from '@/lib/client/lighting'
 import { trainsState } from '@/lib/client/trains'
@@ -16,6 +16,8 @@ export const maxAmbientLightIntensity = 0.1
 
 export const directionalLightCameraSize = 1000
 export const directionalLightDistance = 10000000
+
+const shadowDirectionDotThreshold = Math.cos(0.001)
 
 function getSunPosition() {
   const originCoordinateEuler = coordinateToEuler(store.data.originCoordinate)
@@ -30,27 +32,54 @@ function getSunPosition() {
 export default function SunAndSky() {
   const { selectedTab } = useSnapshot(guiState);
   useSnapshot(trainsState);
+  const gl = useThree(state => state.gl);
 
   const ambientLightRef = React.useRef<THREE.AmbientLight>(null)
 
   const directionalLightRef = React.useRef<THREE.DirectionalLight>(null)
+  const lastShadowSunPositionRef = React.useRef(new THREE.Vector3())
+  const skyRef = React.useRef<THREE.Mesh>(null)
+  const sunPosition = React.useMemo(() => getSunPosition(), [])
+  const sunSkyPosition = React.useMemo(() => sunPosition.clone(), [sunPosition])
+
   React.useEffect(() => {
     if (!directionalLightRef.current) return
 
-    if (lightingState.directionalLight.value = directionalLightRef.current) {
-      directionalLightRef.current.shadow.mapSize.width = 4096
-      directionalLightRef.current.shadow.mapSize.height = 4096
-      directionalLightRef.current.shadow.camera.far = directionalLightDistance * 2
-      directionalLightRef.current.shadow.camera.left = -directionalLightCameraSize
-      directionalLightRef.current.shadow.camera.bottom = -directionalLightCameraSize
-      directionalLightRef.current.shadow.camera.right = directionalLightCameraSize
-      directionalLightRef.current.shadow.camera.top = directionalLightCameraSize
+    lightingState.directionalLight.value = directionalLightRef.current
+    directionalLightRef.current.shadow.mapSize.width = 4096
+    directionalLightRef.current.shadow.mapSize.height = 4096
+    directionalLightRef.current.shadow.camera.far = directionalLightDistance * 2
+    directionalLightRef.current.shadow.camera.left = -directionalLightCameraSize
+    directionalLightRef.current.shadow.camera.bottom = -directionalLightCameraSize
+    directionalLightRef.current.shadow.camera.right = directionalLightCameraSize
+    directionalLightRef.current.shadow.camera.top = directionalLightCameraSize
+    gl.shadowMap.needsUpdate = true
+  }, [gl])
+
+  React.useEffect(() => {
+    const shadowMap = gl.shadowMap
+    const previousAutoUpdate = shadowMap.autoUpdate
+    shadowMap.autoUpdate = false
+    shadowMap.needsUpdate = true
+
+    const unsubscribe = subscribe(store.data, ops => {
+      for (const op of ops) {
+        const root = op[1][0]
+        if (root === 'nowDate' || root === 'trains') continue
+        shadowMap.needsUpdate = true
+        break
+      }
+    })
+
+    return () => {
+      unsubscribe()
+      shadowMap.autoUpdate = previousAutoUpdate
     }
-  }, [])
+  }, [gl])
 
-  const sunPosition = getSunPosition()
-
-  const [sunSkyPosition, setSunSkyPosition] = React.useState(sunPosition)
+  React.useEffect(() => {
+    gl.shadowMap.needsUpdate = true
+  }, [gl, selectedTab])
 
   useFrame(() => {
     const nowDate = new Date(store.data.nowDate)
@@ -60,12 +89,21 @@ export default function SunAndSky() {
 
     sunPosition.copy(getSunPosition())
 
-    if (followCameraState.groupThatIsTracking.value) {
-      setSunSkyPosition(new THREE.Vector3(
-        followCameraState.groupThatIsTracking.value.position.x / skyDistanceHalf + sunPosition.x,
-        followCameraState.groupThatIsTracking.value.position.y / skyDistanceHalf + sunPosition.y,
-        followCameraState.groupThatIsTracking.value.position.z / skyDistanceHalf + sunPosition.z
-      ))
+    sunSkyPosition.copy(sunPosition)
+    const followPosition = followCameraState.groupThatIsTracking.value?.position
+    if (followPosition)
+      sunSkyPosition.addScaledVector(followPosition, 1 / skyDistanceHalf)
+
+    const skyMaterial = skyRef.current?.material as THREE.ShaderMaterial | undefined
+    const skySunPosition = skyMaterial?.uniforms?.sunPosition?.value as THREE.Vector3 | undefined
+    skySunPosition?.copy(sunSkyPosition)
+
+    if (
+      lastShadowSunPositionRef.current.lengthSq() === 0
+      || lastShadowSunPositionRef.current.dot(sunPosition) < shadowDirectionDotThreshold
+    ) {
+      lastShadowSunPositionRef.current.copy(sunPosition)
+      gl.shadowMap.needsUpdate = true
     }
 
     const lightingIsForEditing_ = lightingIsForEditing(selectedTab);
@@ -76,7 +114,7 @@ export default function SunAndSky() {
       ? 0
       : Math.max(0, Math.min(1, sunPosition.y * 18));
 
-    directionalLightRef.current!.position.copy(sunPosition.clone().multiplyScalar(directionalLightDistance))
+    directionalLightRef.current!.position.copy(sunPosition).multiplyScalar(directionalLightDistance)
   })
 
   return (
@@ -94,6 +132,7 @@ export default function SunAndSky() {
         {lightingIsForEditing(selectedTab)
           ? <Environment background={false} />
           : <Sky
+            ref={skyRef}
             distance={skyDistanceHalf * 2}
             sunPosition={sunSkyPosition}
           />

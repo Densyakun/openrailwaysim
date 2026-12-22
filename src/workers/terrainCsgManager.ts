@@ -17,7 +17,7 @@ import {
 import type { TerrainCsgCacheEntry } from '@/lib/terrainCsgCache';
 import { createTerrainCsgKey } from '@/lib/terrainCsgKey';
 import { clientState } from '@/lib/client/client';
-import { measurePerformance } from '@/lib/client/performance';
+import { measurePerformance, recordPerformance } from '@/lib/client/performance';
 
 export const terrainCsgRevisionState = proxy<{ revision: number }>({
   revision: 0,
@@ -63,6 +63,7 @@ type WorkerResultMessage = {
   revision: number;
   skipped?: boolean;
   error?: string;
+  durationMs?: number;
   position?: Float32Array;
   uv?: Float32Array;
   normal?: Float32Array;
@@ -111,6 +112,7 @@ export type TerrainCsgServerResult = {
   entry?: TerrainCsgCacheEntry;
   skipped?: boolean;
   error?: string;
+  durationMs?: number;
 };
 
 type PendingServerRequest = {
@@ -144,6 +146,9 @@ export function handleTerrainCsgServerResult(value: TerrainCsgServerResult) {
   const pending = pendingServerRequests.get(value.requestId);
   if (!pending) return;
   pendingServerRequests.delete(value.requestId);
+
+  if (typeof value.durationMs === 'number')
+    recordPerformance('Terrain CSG server', value.durationMs);
 
   if (value.error) terrainCsgProgressState.error = value.error;
 
@@ -252,6 +257,9 @@ function handleResult(slot: WorkerSlot, message: WorkerResultMessage) {
   if (!job || job.id !== message.id) return;
 
   slot.job = undefined;
+
+  if (typeof message.durationMs === 'number')
+    recordPerformance('Terrain CSG worker', message.durationMs);
 
   if (message.revision !== revision) {
     job.resolve(null);
@@ -427,28 +435,33 @@ export function requestTerrainCsg(params: TerrainCsgRequest): Promise<Serialized
 
   const brushIds = params.brushes.map(brush => brush.id);
 
+  if (slots.length === 0) ensureWorkers();
+
   if (slots.length === 0) {
     const selected = brushIds
       .map(id => currentBrushes.get(id))
       .filter((brush): brush is SerializedCsgBrush => !!brush);
-    try {
-      const result = evaluateTerrainCsg(
-        params.heightmap,
-        params.terrainSize,
-        params.inverseMatrix,
-        selected,
-        params.step,
-        {
-          east: params.eastHeightmap ? serializeEdge(params.eastHeightmap, (heightmap, index) => heightmap[index]?.[0]) : undefined,
-          south: params.southHeightmap ? serializeEdge(params.southHeightmap, (heightmap, index) => heightmap[0]?.[index]) : undefined,
-          southeast: params.southeastHeightmap?.[0]?.[0] ?? undefined,
-        },
-      );
-      if (result) setCachedTerrainCsg(key, result);
-      return Promise.resolve(result);
-    } catch {
-      return Promise.resolve(null);
-    }
+    const result = measurePerformance("Terrain CSG sync", () => {
+      try {
+        const evaluated = evaluateTerrainCsg(
+          params.heightmap,
+          params.terrainSize,
+          params.inverseMatrix,
+          selected,
+          params.step,
+          {
+            east: params.eastHeightmap ? serializeEdge(params.eastHeightmap, (heightmap, index) => heightmap[index]?.[0]) : undefined,
+            south: params.southHeightmap ? serializeEdge(params.southHeightmap, (heightmap, index) => heightmap[0]?.[index]) : undefined,
+            southeast: params.southeastHeightmap?.[0]?.[0] ?? undefined,
+          },
+        );
+        if (evaluated) setCachedTerrainCsg(key, evaluated);
+        return evaluated;
+      } catch {
+        return null;
+      }
+    });
+    return Promise.resolve(result);
   }
 
   const promise = new Promise<SerializedTerrainCsgResult | null>(resolve => {

@@ -12,6 +12,7 @@ import { isFeatureGeometryVisible, featureCollectionViewState } from '@/lib/clie
 import { featureCollectionsTabPanelState } from './gui/FeatureCollectionsTabPanel'
 import { store } from '@/lib/game'
 import { useStoreData } from "@/lib/client/useStoreData";
+import { cameraControlsState } from './cameras-and-controls/CameraControls';
 
 export type GeoJsonFeatureCollectionEntry = {
   id: string;
@@ -211,6 +212,7 @@ function toggleSelectedSegment(segment: FeatureAt) {
 function usePointerThreshold() {
   const camera = useThree(state => state.camera);
   const raycaster = useThree(state => state.raycaster);
+  const size = useThree(state => state.size);
 
   useEffect(() => {
     const previousLineThreshold = raycaster.params.Line.threshold;
@@ -223,9 +225,22 @@ function usePointerThreshold() {
   }, [raycaster]);
 
   useFrame(() => {
-    const threshold = THREE.MathUtils.clamp(camera.position.length() * 0.01, 0.5, 200);
-    raycaster.params.Line.threshold = threshold;
-    raycaster.params.Points.threshold = Math.max(threshold, 2);
+    const orthographicCamera = camera as THREE.OrthographicCamera;
+    if (orthographicCamera.isOrthographicCamera) {
+      const worldPerPixel = (orthographicCamera.right - orthographicCamera.left)
+        / Math.max(1, orthographicCamera.zoom)
+        / Math.max(1, size.width);
+      raycaster.params.Line.threshold = worldPerPixel * 6;
+      raycaster.params.Points.threshold = worldPerPixel * 8;
+      return;
+    }
+
+    const perspectiveCamera = camera as THREE.PerspectiveCamera;
+    const distance = camera.position.distanceTo(cameraControlsState.target);
+    const worldPerPixel = 2 * distance * Math.tan(perspectiveCamera.fov * Math.PI / 360)
+      / Math.max(1, size.height);
+    raycaster.params.Line.threshold = worldPerPixel * 6;
+    raycaster.params.Points.threshold = worldPerPixel * 8;
   });
 }
 

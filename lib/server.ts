@@ -933,6 +933,7 @@ export async function setupServer(wss: WebSocketServer) {
                   requestId,
                   key: result.key,
                   entry: encodeTerrainCsgCacheEntry(result.key, result.result),
+                  durationMs: result.durationMs,
                 });
               } else {
                 send(ws, MessageCode.FROM_SERVER_TERRAIN_CSG_RESULT, {

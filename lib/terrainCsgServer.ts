@@ -17,6 +17,7 @@ import type { HeightmapType } from './terrain';
 export type ServerTerrainCsgResult = {
   key: string;
   result: SerializedTerrainCsgResult;
+  durationMs?: number;
 };
 
 const publishedBrushSignatures = new Map<string, string>();
@@ -155,6 +156,7 @@ export function requestTerrainCsgOnServer(
   const promise = new Promise<ServerTerrainCsgResult | null>(resolve => {
     setTimeout(() => {
       try {
+        const startedAt = performance.now();
         const result = evaluateTerrainCsg(
           heightmapSnapshot,
           terrainSize,
@@ -163,13 +165,14 @@ export function requestTerrainCsgOnServer(
           step,
           edges,
         );
+        const durationMs = performance.now() - startedAt;
         if (!result) {
           resolve(null);
           return;
         }
 
         setCachedTerrainCsg(key, result);
-        resolve({ key, result });
+        resolve({ key, result, durationMs });
       } catch (error) {
         console.error('Failed to evaluate terrain CSG:', error);
         resolve(null);

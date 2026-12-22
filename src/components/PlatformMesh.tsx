@@ -3,7 +3,6 @@ import { useMemo } from 'react';
 import * as THREE from 'three';
 import { Billboard, ScreenSizer, Text } from '@react-three/drei';
 import { useSnapshot } from 'valtio';
-import { store } from '@/lib/game';
 import { Platform, createPlatformMesh, getPlatformBoundaryPoints } from '@/lib/platforms';
 import { getPosition, Track, TransitionCurve } from '@/lib/tracks';
 import { useDistanceCulling } from './useDistanceCulling';
@@ -141,7 +140,7 @@ export default function Platforms() {
     return positions;
   }, [platforms, tracks]);
 
-  const visiblePlatformIds = useDistanceCulling(platformPositions, PLATFORM_VISIBLE_DISTANCE);
+  const visiblePlatformIds = useDistanceCulling(platformPositions, PLATFORM_VISIBLE_DISTANCE, "Platform culling");
   const platformIds = useMemo(
     () => Object.keys(platforms).filter(id =>
       visiblePlatformIds.has(id) || id === selectedPlatformId

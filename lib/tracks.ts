@@ -177,14 +177,14 @@ export function getTransitionCurveData(
 }
 
 export function getHeight(length: number, gradients: GradientsType) {
-  const keys = Object.keys(gradients);
-  let l = Number(keys[0]);
+  const keys = Object.keys(gradients).map(Number).sort((first, second) => first - second);
+  let l = keys[0];
   if (length <= l)
     return gradients[l] * length / 1000;
   let height = gradients[l] * l / 1000;
 
   for (let n = 1; n < keys.length; n++) {
-    const l_ = Number(keys[n]);
+    const l_ = keys[n];
     if (gradients[l] === gradients[l_])
       if (length <= l_)
         return height + gradients[l_] * (length - l) / 1000;
@@ -206,13 +206,13 @@ export function getHeight(length: number, gradients: GradientsType) {
 }
 
 export function getGradient(length: number, gradients: GradientsType) {
-  const keys = Object.keys(gradients);
-  let l = Number(keys[0]);
+  const keys = Object.keys(gradients).map(Number).sort((first, second) => first - second);
+  let l = keys[0];
   if (length <= l)
     return gradients[l];
 
   for (let n = 1; n < keys.length; n++) {
-    const l_ = Number(keys[n]);
+    const l_ = keys[n];
     if (gradients[l] === gradients[l_]) {
       if (length <= l_)
         return gradients[l_];

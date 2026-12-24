@@ -1,6 +1,12 @@
 import type { Feature, FeatureCollection, LineString, Position } from 'geojson';
 import { createAlignmentFromLineString } from './osmAlignment';
 import type { SerializableTrack, Switch, TrackModel } from './tracks';
+import {
+  alignVerticalProfilesForChains,
+  collectStationAnchors,
+  type TerrainHeightmaps,
+  type VerticalProfileOptions,
+} from './verticalAlignment';
 
 export type FeatureCollectionsMap = {
   [key: string]: { value: FeatureCollection };
@@ -11,6 +17,8 @@ export type GenerateTracksFromFeatureCollectionsOptions = {
   featureCollectionIds?: readonly string[];
   defaultGaugeMm?: number;
   defaultDesignSpeedKmh?: number;
+  terrains?: TerrainHeightmaps;
+  verticalProfile?: VerticalProfileOptions;
 };
 
 export type GaugeBoundary = {
@@ -2240,6 +2248,30 @@ export function generateTracksFromFeatureCollections(
       currentConnected: 0,
     };
   });
+
+  if (options.terrains) {
+    const stationAnchors = collectStationAnchors(
+      featureCollections,
+      options.originCoordinate,
+      options.terrains,
+      options.verticalProfile?.stationAreaRadiusMeters,
+    );
+    alignVerticalProfilesForChains(
+      chains.map((chain, chainIndex) => ({
+        chainIndex,
+        trackIds: chainTrackIds[chainIndex] ?? [],
+        startNode: chain.startNode,
+        endNode: chain.endNode,
+        closed: chain.closed,
+      })),
+      nodes,
+      tracks,
+      options.originCoordinate,
+      options.terrains as TerrainHeightmaps,
+      stationAnchors,
+      options.verticalProfile,
+    );
+  }
 
   return {
     tracks,

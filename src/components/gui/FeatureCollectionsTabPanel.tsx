@@ -411,6 +411,7 @@ function MainMenu() {
         const result = generateTracksFromFeatureCollections(store.data.featureCollections, {
           originCoordinate: store.data.originCoordinate,
           featureCollectionIds,
+          terrains: store.data.terrains,
         });
 
         send(socket, MessageCode.FROM_CLIENT_SET_PROP, [["tracks"], result.tracks]);

@@ -18,7 +18,7 @@ import { diagramsTabPanelState } from '@/lib/client/diagrams'
 import { editTracksInDiagramState, onUpdateTrackList, getConnectedTracks } from './gui/EditTracksInDiagramPanel'
 import { verticalCurveEditState } from '@/lib/client/verticalCurveEdit'
 import { ThreeEvent, useFrame, useThree } from '@react-three/fiber'
-import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { gltfState } from '@/lib/client/gltf'
 import { MessageCode, send } from '@/lib/ws'
 import { curveEditMenuState } from '@/lib/client/curveEditMenu'
@@ -27,6 +27,13 @@ import { store } from '@/lib/game'
 import { measurePerformance } from '@/lib/client/performance'
 import { cameraControlsState } from './cameras-and-controls/CameraControls'
 import { useStoreData } from "@/lib/client/useStoreData";
+import BatchedTrackLines from './BatchedTrackLines';
+import BatchedTrackModels, { type BatchedTrackModelInstance } from './BatchedTrackModels';
+import {
+  collectTrackModelPlacements,
+  createTrackModelMatrix,
+  type TrackModelPlacement,
+} from '@/lib/client/tracks/batching';
 
 const TRACK_MODEL_VISIBLE_DISTANCE = 1000;
 const TRACK_LINE_VISIBLE_DISTANCE = 3000;
@@ -157,17 +164,19 @@ function TrackLine({
   onPointerMove?: (event: ThreeEvent<PointerEvent>) => void;
   onPointerOut?: (event: ThreeEvent<PointerEvent>) => void;
 }) {
+  const interactive = Boolean(onClick || onPointerOver || onPointerMove || onPointerOut);
   return <>
-    <Line
+    {interactive && <Line
       points={points}
       lineWidth={48}
       transparent
       opacity={0}
+      depthWrite={false}
       onClick={onClick}
       onPointerOver={onPointerOver}
       onPointerMove={onPointerMove}
       onPointerOut={onPointerOut}
-    />
+    />}
     <Line
       points={points}
       color={color}
@@ -470,12 +479,66 @@ function PointingOnTrackMesh({ position }: { position: THREE.Vector3 }) {
   </mesh>;
 }
 
+type SwitchConnection = {
+  switchId: string;
+  isConnectedToEnd: boolean;
+  isCurrent: boolean;
+};
+
+type TrackLineMeta = {
+  trackId: string;
+  track: Track;
+  isHoverable: boolean;
+  isPointableOnTrack: boolean;
+  isSelectable: boolean;
+  T: boolean;
+  D: boolean;
+  switchConnection?: SwitchConnection;
+};
+
 export default function Tracks() {
   // サーバ�E接続時にセーブデータを即時反映するために、�E割代入でチE�Eタを参照する
   const tracks = useStoreData("tracks");
   const switches = useStoreData("switches");
   const { selectedTab } = useSnapshot(guiState);
-  const { tracksIsEditing, editingTrackIds } = useSnapshot(tracksSubMenuState);
+  const {
+    isAddingCurve,
+    isEditingModels,
+    tracksIsEditing,
+    editingTrackIds,
+    isOffsetting,
+    showTrackTypes,
+    showShortTracks,
+    shortTrackThreshold,
+  } = useSnapshot(tracksSubMenuState);
+  const {
+    editingTrainFormatId,
+    isAddingTrainFormat,
+    isAddingTrain,
+    pointOnTrack: pointOnTrackOfTrainsTab,
+  } = useSnapshot(trainsTabPanelState);
+  const {
+    editingSectionsInDiagramId,
+    selectingDiagramSectionIndex,
+    sections,
+    selectingRouteIndex,
+    tracksIsEditing: diagramTracksIsEditing,
+  } = useSnapshot(diagramsTabPanelState);
+  const { focusedNextTrackIndex, nextTrackIds } = useSnapshot(editTracksInDiagramState);
+  const { isPlacing: isSwitchPlacing, mainTrackId } = useSnapshot(switchPlacementState);
+  const {
+    isEditingZone: constructionEditing,
+    selectedZoneId: constructionEditingZoneId,
+    isEditingTunnel: tunnelEditing,
+    selectedTunnelId: tunnelEditingId,
+  } = useSnapshot(constructionState);
+  const {
+    gradientPoints: verticalGradientPoints,
+    trackIds: verticalCurveTrackIds,
+    isEditing: isEditingVerticalCurve,
+  } = useSnapshot(verticalCurveEditState, { sync: true });
+  const constructionZones = useStoreData("constructionZones");
+  const tunnels = useStoreData("tunnels");
   const { showTrackModels } = useSceneVisibility();
   const [cullState, setCullState] = useState<{
     initialized: boolean;
@@ -515,21 +578,21 @@ export default function Tracks() {
     });
     return map;
   }, [tracks, switches]);
-  const hoverConnectedTrackIds = new Set<string>();
-  if (hoveredTrack && hoveredTrackId) {
+  const pointingTrackId = pointingOnTrack?.trackId;
+  const hoverConnectedTrackIds = useMemo(() => {
+    const result = new Set<string>();
+    if (!hoveredTrack || !hoveredTrackId) return result;
     const addConnection = (trackOrSwitchId: string | undefined, isTrack: boolean | undefined) => {
       if (!trackOrSwitchId) return;
       if (isTrack) {
-        hoverConnectedTrackIds.add(trackOrSwitchId);
+        result.add(trackOrSwitchId);
       } else {
         const trackSwitch = switches[trackOrSwitchId];
         if (!trackSwitch) return;
         if (trackSwitch.connectedTrackIds.includes(hoveredTrackId)) {
-          switchMergingTrackIds.get(trackOrSwitchId)?.forEach(id =>
-            hoverConnectedTrackIds.add(id)
-          );
+          switchMergingTrackIds.get(trackOrSwitchId)?.forEach(id => result.add(id));
         } else {
-          trackSwitch.connectedTrackIds.forEach(id => hoverConnectedTrackIds.add(id));
+          trackSwitch.connectedTrackIds.forEach(id => result.add(id));
         }
       }
     };
@@ -541,7 +604,9 @@ export default function Tracks() {
       hoveredTrack.idOfTrackOrSwitchConnectedFromEnd,
       hoveredTrack.connectedFromEndIsTrack,
     );
-  }
+    return result;
+  }, [hoveredTrack, hoveredTrackId, switches, switchMergingTrackIds]);
+  const hoveredBatchTrackIdsRef = useRef<Set<string>>(new Set());
   const { camera } = useThree();
   const lastDistanceCheck = useRef(-Infinity);
   const lastCullPositions = useRef<{ camera: THREE.Vector3; target: THREE.Vector3 } | null>(null);
@@ -614,30 +679,33 @@ export default function Tracks() {
     });
   });
 
-  const forceVisibleTrackIds = new Set<string>([
+  const forceVisibleTrackIds = useMemo(() => new Set<string>([
     ...selectedTrackIds,
     ...hoveredTracks,
     ...editingTrackIds,
-    ...(pointingOnTrack ? [pointingOnTrack.trackId] : []),
-  ]);
+    ...(pointingTrackId ? [pointingTrackId] : []),
+  ]), [selectedTrackIds, hoveredTracks, editingTrackIds, pointingTrackId]);
 
-  const switchConnectionsByTrack = new Map<string, SwitchConnection[]>();
-  if (selectedTab === "switches") {
-    Object.entries(switches).forEach(([switchId, railroadSwitch]) => {
-      railroadSwitch.connectedTrackIds.forEach((trackId, index) => {
-        const connection: SwitchConnection = {
-          switchId,
-          isConnectedToEnd: railroadSwitch.isConnectedToEnd[index],
-          isCurrent: index === railroadSwitch.currentConnected,
-        };
-        const connections = switchConnectionsByTrack.get(trackId);
-        if (connections) connections.push(connection);
-        else switchConnectionsByTrack.set(trackId, [connection]);
+  const switchConnectionsByTrack = useMemo(() => {
+    const result = new Map<string, SwitchConnection[]>();
+    if (selectedTab === "switches") {
+      Object.entries(switches).forEach(([switchId, railroadSwitch]) => {
+        railroadSwitch.connectedTrackIds.forEach((trackId, index) => {
+          const connection: SwitchConnection = {
+            switchId,
+            isConnectedToEnd: railroadSwitch.isConnectedToEnd[index],
+            isCurrent: index === railroadSwitch.currentConnected,
+          };
+          const connections = result.get(trackId);
+          if (connections) connections.push(connection);
+          else result.set(trackId, [connection]);
+        });
       });
-    });
-  }
+    }
+    return result;
+  }, [selectedTab, switches]);
 
-  const renderedTrackIds = Object.keys(tracks).filter(trackId => {
+  const renderedTrackIds = useMemo(() => Object.keys(tracks).filter(trackId => {
     if (forceVisibleTrackIds.has(trackId)) return true;
     if (!cullState.initialized) return false;
     if (selectedTab === "switches") {
@@ -645,578 +713,585 @@ export default function Tracks() {
         && (switchConnectionsByTrack.has(trackId) || showTrackModels);
     }
     return cullState.visibleTrackIds[trackId] === true;
+  }), [
+    tracks,
+    forceVisibleTrackIds,
+    cullState,
+    selectedTab,
+    switchConnectionsByTrack,
+    showTrackModels,
+  ]);
+
+  const visualBatch = useMemo(() => {
+  const trackLinePoints: THREE.Vector3[] = [];
+  const trackLineColors: THREE.Color[] = [];
+  const trackLineMetas: TrackLineMeta[] = [];
+  const batchedModelInstances: BatchedTrackModelInstance[] = [];
+  const lodModelItems: {
+    track: Track;
+    placement: TrackModelPlacement;
+    previewGradients?: { [key: number]: number };
+  }[] = [];
+  const colorContext: TrackColorContext = {
+    isAddingCurve,
+    isEditingModels,
+    tracksIsEditing,
+    editingTrackIds,
+    isOffsetting,
+    showTrackTypes,
+    showShortTracks,
+    shortTrackThreshold,
+    sections,
+    selectingDiagramSectionIndex,
+    selectingRouteIndex,
+    diagramTracksIsEditing,
+    focusedNextTrackIndex,
+    nextTrackIds,
+    tracks,
+    isSwitchPlacing,
+    mainTrackId,
+    constructionEditing,
+    constructionEditingZoneId,
+    constructionZones,
+    tunnelEditing,
+    tunnelEditingId,
+    tunnels,
+  };
+
+  const appendLineSegment = (
+    start: THREE.Vector3,
+    end: THREE.Vector3,
+    color: string,
+    meta: TrackLineMeta,
+  ) => {
+    trackLinePoints.push(start, end);
+    const lineColor = new THREE.Color(color);
+    trackLineColors.push(lineColor, lineColor);
+    trackLineMetas.push(meta);
+  };
+
+  const appendModelPlacements = (
+    track: Track,
+    lengthOfPoints: readonly number[],
+    cantList: readonly number[],
+    previewGradients: { [key: number]: number } | undefined,
+    color: string | undefined,
+    switchMode = false,
+  ) => {
+    collectTrackModelPlacements(
+      track,
+      lengthOfPoints,
+      cantList,
+      color,
+      switchMode,
+    ).forEach(placement => {
+      if (placement.minDistance === 0 && placement.maxDistance === 0) {
+        batchedModelInstances.push({
+          modelPath: placement.modelPath,
+          matrix: createTrackModelMatrix(track, placement, previewGradients),
+          color: placement.color,
+        });
+      } else {
+        lodModelItems.push({ track, placement, previewGradients });
+      }
+    });
+  };
+
+  renderedTrackIds.forEach(trackId => {
+    const track = tracks[trackId] as Track | undefined;
+    if (!track) return;
+
+    if (selectedTab === "switches") {
+      const connections = switchConnectionsByTrack.get(trackId) ?? [];
+      const isTrackModelVisible = showTrackModels
+        && cullState.initialized
+        && cullState.nearTrackIds[trackId] === true;
+      if (!connections.length && !isTrackModelVisible) return;
+
+      const { lengthOfPoints, previewGradients } = getLengthOfPoints(track, true);
+      const points = lengthOfPoints.map(length =>
+        getPosition(track, length, previewGradients)
+      );
+      if (points.length < 2) return;
+
+      const cantList: number[] = [];
+      if (isTrackModelVisible) {
+        for (let index = 1; index < lengthOfPoints.length; index++)
+          cantList.push(getCant(track, (index - 0.5) * track.length / (lengthOfPoints.length - 1)));
+        appendModelPlacements(track, lengthOfPoints, cantList, previewGradients, undefined, true);
+      }
+
+      if (!connections.length) return;
+      const startConnection = connections.find(connection => !connection.isConnectedToEnd);
+      const endConnection = connections.find(connection => connection.isConnectedToEnd);
+      const colorStart = startConnection
+        ? (startConnection.isCurrent ? "#0f0" : "#f00")
+        : undefined;
+      const colorEnd = endConnection
+        ? (endConnection.isCurrent ? "#0f0" : "#f00")
+        : undefined;
+      const splitIndex = Math.floor(points.length / 2);
+      for (let index = 0; index < points.length - 1; index++) {
+        const isStart = index < splitIndex;
+        appendLineSegment(
+          points[index],
+          points[index + 1],
+          (isStart ? colorStart : colorEnd) ?? "#000",
+          {
+            trackId,
+            track,
+            isHoverable: false,
+            isPointableOnTrack: false,
+            isSelectable: false,
+            T: false,
+            D: false,
+            switchConnection: isStart ? startConnection : endConnection,
+          },
+        );
+      }
+      return;
+    }
+
+    const isTrackModelVisible = showTrackModels
+      && cullState.initialized
+      && cullState.nearTrackIds[trackId] === true;
+    const isHoveredTrack = hoveredTracks.includes(trackId);
+    const isPointingTrack = pointingTrackId === trackId;
+    const isSelectedTrack = selectedTrackIds.includes(trackId);
+    const hasSelectedTracks = selectedTrackIds.length > 0;
+    const isHoverConnectedTrack = hoverConnectedTrackIds.has(trackId);
+    const trackT = tabMode === "trains"
+      && Boolean(isAddingTrainFormat || editingTrainFormatId || isAddingTrain)
+      && !pointOnTrackOfTrainsTab;
+    const trackD = tabMode === "diagrams"
+      && Boolean(editingSectionsInDiagramId)
+      && 0 <= selectingDiagramSectionIndex;
+    const eventIsEnable = tabMode === "tracks"
+      || tabMode === "switches"
+      || trackT
+      || trackD
+      || tracksIsEditing
+      || isOffsetting
+      || constructionEditing
+      || tunnelEditing;
+    const isSelectable = (tabMode === "tracks"
+      && !isAddingCurve
+      && !tracksIsEditing
+      && !isOffsetting)
+      || (tabMode === "switches" && isSwitchPlacing)
+      || constructionEditing
+      || tunnelEditing;
+    let isHoverable = isSelectable;
+    let isPointableOnTrack = trackT || (tabMode === "switches" && isSwitchPlacing);
+
+    if (tracksIsEditing) {
+      if (!editingTrackIds.length) {
+        isHoverable = true;
+        isPointableOnTrack = true;
+      } else {
+        const lastTrackId = editingTrackIds[editingTrackIds.length - 1];
+        const connectedTracks = getConnectedTracks(
+          store.data.tracks[lastTrackId],
+          [...editingTrackIds],
+        );
+        if (connectedTracks.includes(trackId)) {
+          isHoverable = true;
+          isPointableOnTrack = true;
+        }
+      }
+    }
+    if (isOffsetting) {
+      if (!editingTrackIds.length) {
+        isHoverable = true;
+        isPointableOnTrack = true;
+      } else {
+        const lastTrackId = editingTrackIds[editingTrackIds.length - 1];
+        const connectedTracks = getConnectedTracks(
+          store.data.tracks[lastTrackId],
+          [...editingTrackIds],
+        );
+        if (connectedTracks.includes(trackId)) {
+          isHoverable = true;
+          isPointableOnTrack = true;
+        }
+      }
+    }
+    if (trackD && sections && 0 <= selectingRouteIndex) {
+      const trackRoute = sections[selectingDiagramSectionIndex]?.routes[selectingRouteIndex];
+      if (trackRoute) {
+        if (diagramTracksIsEditing) {
+          if (!trackRoute.trackIds.length) {
+            isHoverable = true;
+            isPointableOnTrack = true;
+          }
+        } else if (trackId === trackRoute.trackIds[trackRoute.trackIds.length - 1])
+          isPointableOnTrack = true;
+      }
+    }
+
+    const needsGeometry = isTrackModelVisible || eventIsEnable;
+    if (!needsGeometry) return;
+    const geometryData = getLengthOfPoints(
+      track,
+      false,
+      trackId,
+      verticalGradientPoints,
+      verticalCurveTrackIds,
+      isEditingVerticalCurve,
+      editingTrackIds,
+    );
+    const { lengthOfPoints, previewGradients } = geometryData;
+    const points = lengthOfPoints.map(length =>
+      getPosition(track, length, previewGradients)
+    );
+    if (points.length < 2) return;
+    const cantList: number[] = [];
+    for (let index = 1; index < lengthOfPoints.length; index++)
+      cantList.push(getCant(track, (index - 0.5) * track.length / (lengthOfPoints.length - 1)));
+    const color = getTrackColorOnTrackMode(colorContext, trackId, tabMode, {
+      isHoveredTrack,
+      isPointingTrack,
+      isSelectedTrack,
+      hasSelectedTracks,
+      isHoverConnectedTrack,
+    });
+
+    if (eventIsEnable) {
+      for (let index = 0; index < points.length - 1; index++) {
+        appendLineSegment(points[index], points[index + 1], color ?? "#000", {
+          trackId,
+          track,
+          isHoverable,
+          isPointableOnTrack,
+          isSelectable,
+          T: trackT,
+          D: trackD,
+        });
+      }
+    }
+    if (isTrackModelVisible) {
+      appendModelPlacements(track, lengthOfPoints, cantList, previewGradients, color);
+    }
   });
+  return {
+    trackLinePoints,
+    trackLineColors,
+    trackLineMetas,
+    batchedModelInstances,
+    lodModelItems,
+  };
+  }, [
+    renderedTrackIds,
+    tracks,
+    selectedTab,
+    cullState,
+    showTrackModels,
+    tabMode,
+    isAddingCurve,
+    isEditingModels,
+    tracksIsEditing,
+    editingTrackIds,
+    isOffsetting,
+    showTrackTypes,
+    showShortTracks,
+    shortTrackThreshold,
+    isAddingTrainFormat,
+    editingTrainFormatId,
+    isAddingTrain,
+    pointOnTrackOfTrainsTab,
+    editingSectionsInDiagramId,
+    selectingDiagramSectionIndex,
+    sections,
+    selectingRouteIndex,
+    diagramTracksIsEditing,
+    focusedNextTrackIndex,
+    nextTrackIds,
+    isSwitchPlacing,
+    mainTrackId,
+    constructionEditing,
+    constructionEditingZoneId,
+    constructionZones,
+    tunnelEditing,
+    tunnelEditingId,
+    tunnels,
+    verticalGradientPoints,
+    verticalCurveTrackIds,
+    isEditingVerticalCurve,
+    hoveredTracks,
+    pointingTrackId,
+    selectedTrackIds,
+    hoverConnectedTrackIds,
+    switchConnectionsByTrack,
+  ]);
+  const {
+    trackLinePoints,
+    trackLineColors,
+    trackLineMetas,
+    batchedModelInstances,
+    lodModelItems,
+  } = visualBatch;
+
+  const removeHoveredTrack = (trackId: string) => {
+    const index = tracksState.hoveredTracks.findIndex(value => value === trackId);
+    if (0 <= index) tracksState.hoveredTracks.splice(index, 1);
+  };
+
+  const findLineHit = (event: {
+    intersections: THREE.Intersection[];
+    object: THREE.Object3D;
+  }) => {
+    for (const intersection of event.intersections) {
+      if (intersection.object !== event.object) continue;
+      if (typeof intersection.faceIndex !== "number") continue;
+      const meta = trackLineMetas[intersection.faceIndex];
+      if (meta) return { meta, intersection };
+    }
+    return undefined;
+  };
+
+  const updateLinePointer = (event: ThreeEvent<PointerEvent>) => {
+    const hit = findLineHit(event);
+    if (!hit) return;
+    const { meta, intersection } = hit;
+    if (selectedTab === "switches") {
+      if (meta.switchConnection)
+        tracksState.hoveredSwitch = meta.switchConnection.switchId;
+      else if (tracksState.hoveredSwitch)
+        tracksState.hoveredSwitch = "";
+      return;
+    }
+
+    const previous = hoveredBatchTrackIdsRef.current;
+    previous.forEach(id => {
+      if (id !== meta.trackId) removeHoveredTrack(id);
+    });
+    if (meta.isHoverable) {
+      if (!tracksState.hoveredTracks.includes(meta.trackId))
+        tracksState.hoveredTracks.push(meta.trackId);
+      hoveredBatchTrackIdsRef.current = new Set([meta.trackId]);
+    } else {
+      if (previous.has(meta.trackId)) removeHoveredTrack(meta.trackId);
+      hoveredBatchTrackIdsRef.current = new Set();
+    }
+    if (meta.isPointableOnTrack) {
+      tracksState.pointingOnTrack = {
+        trackId: meta.trackId,
+        length: Math.min(
+          meta.track.length,
+          Math.max(0, getLength(intersection.point, meta.track)),
+        ),
+      };
+    } else if (tracksState.pointingOnTrack) {
+      tracksState.pointingOnTrack = undefined;
+    }
+  };
+
+  const handleLinePointerOut = () => {
+    hoveredBatchTrackIdsRef.current.forEach(removeHoveredTrack);
+    hoveredBatchTrackIdsRef.current.clear();
+    if (selectedTab === "switches") {
+      tracksState.hoveredSwitch = "";
+      return;
+    }
+    tracksState.pointingOnTrack = undefined;
+  };
+
+  const handleSwitchClick = (connection: SwitchConnection | undefined) => {
+    if (!connection) return;
+    const railroadSwitch = store.data.switches[connection.switchId];
+    if (!railroadSwitch) return;
+    let newCurrentConnected = railroadSwitch.currentConnected + 1;
+    if (railroadSwitch.connectedTrackIds.length <= newCurrentConnected)
+      newCurrentConnected = -1;
+    send(socket, MessageCode.FROM_CLIENT_SWITCH_TRACK, [
+      connection.switchId,
+      newCurrentConnected,
+    ]);
+  };
+
+  const handleTrackClick = (meta: TrackLineMeta) => {
+    const trackId = meta.trackId;
+    if (constructionEditing && constructionEditingZoneId) {
+      const zone = store.data.constructionZones[constructionEditingZoneId];
+      if (!zone) return;
+      const isFirstAssignment = !zone.trackId;
+      const assignedTrack = store.data.tracks[trackId];
+      const nextZone = isFirstAssignment && assignedTrack
+        ? { ...zone, trackId, startLength: 0, endLength: assignedTrack.length }
+        : { ...zone, trackId };
+      store.data.constructionZones[constructionEditingZoneId] = nextZone;
+      if (socket && socket.readyState === WebSocket.OPEN)
+        send(socket, MessageCode.FROM_CLIENT_SET_PROP, [
+          ["constructionZones", nextZone.id],
+          nextZone,
+        ]);
+      return;
+    }
+
+    if (tunnelEditing && tunnelEditingId) {
+      const tunnel = store.data.tunnels[tunnelEditingId];
+      if (!tunnel) return;
+      const isFirstAssignment = !tunnel.trackId;
+      const assignedTrack = store.data.tracks[trackId];
+      const nextTunnel = isFirstAssignment && assignedTrack
+        ? { ...tunnel, trackId, startLength: 0, endLength: assignedTrack.length }
+        : { ...tunnel, trackId };
+      store.data.tunnels[tunnelEditingId] = nextTunnel;
+      if (socket && socket.readyState === WebSocket.OPEN)
+        send(socket, MessageCode.FROM_CLIENT_SET_PROP, [
+          ["tunnels", nextTunnel.id],
+          nextTunnel,
+        ]);
+      return;
+    }
+
+    if (meta.isSelectable) {
+      const index = tracksState.selectedTrackIds.findIndex(value => value === trackId);
+      if (0 <= index) tracksState.selectedTrackIds.splice(index, 1);
+      else tracksState.selectedTrackIds.push(trackId);
+    }
+
+    if (selectedTab === "switches" && isSwitchPlacing) {
+      if (!tracksState.pointingOnTrack || trackId !== tracksState.pointingOnTrack.trackId)
+        return;
+      switchPlacementState.mainTrackId = trackId;
+      switchPlacementState.mainTrackLength = tracksState.pointingOnTrack.length;
+      return;
+    }
+
+    if (meta.T) {
+      if (!tracksState.pointingOnTrack || trackId !== tracksState.pointingOnTrack.trackId)
+        return;
+      trainsTabPanelState.pointOnTrack = tracksState.pointingOnTrack;
+      tracksState.pointingOnTrack = undefined;
+    }
+
+    if (tracksIsEditing) {
+      if (!tracksState.pointingOnTrack || trackId !== tracksState.pointingOnTrack.trackId)
+        return;
+      if (!editingTrackIds.length) {
+        tracksSubMenuState.editingTrackIds = [trackId];
+      } else {
+        const lastTrackId = editingTrackIds[editingTrackIds.length - 1];
+        const connectedTracks = getConnectedTracks(
+          store.data.tracks[lastTrackId],
+          [...editingTrackIds],
+        );
+        if (connectedTracks.includes(trackId))
+          tracksSubMenuState.editingTrackIds = [...editingTrackIds, trackId];
+      }
+      if (editingTrackIds.length) {
+        const lastTrackId = editingTrackIds[editingTrackIds.length - 1];
+        const track = store.data.tracks[lastTrackId];
+        editTracksInDiagramState.nextTrackIds = getConnectedTracks(
+          track,
+          [...editingTrackIds],
+        );
+        if (
+          editTracksInDiagramState.focusedNextTrackIndex === -1
+          || editTracksInDiagramState.nextTrackIds.length
+            <= editTracksInDiagramState.focusedNextTrackIndex
+        )
+          editTracksInDiagramState.focusedNextTrackIndex = 0;
+      }
+      return;
+    }
+
+    if (isOffsetting) {
+      if (!tracksState.pointingOnTrack || trackId !== tracksState.pointingOnTrack.trackId)
+        return;
+      if (!editingTrackIds.length) {
+        tracksSubMenuState.editingTrackIds = [trackId];
+      } else {
+        const lastTrackId = editingTrackIds[editingTrackIds.length - 1];
+        const connectedTracks = getConnectedTracks(
+          store.data.tracks[lastTrackId],
+          [...editingTrackIds],
+        );
+        if (connectedTracks.includes(trackId))
+          tracksSubMenuState.editingTrackIds = [...editingTrackIds, trackId];
+      }
+      if (editingTrackIds.length) {
+        const lastTrackId = editingTrackIds[editingTrackIds.length - 1];
+        const track = store.data.tracks[lastTrackId];
+        editTracksInDiagramState.nextTrackIds = getConnectedTracks(
+          track,
+          [...editingTrackIds],
+        );
+        if (
+          editTracksInDiagramState.focusedNextTrackIndex === -1
+          || editTracksInDiagramState.nextTrackIds.length
+            <= editTracksInDiagramState.focusedNextTrackIndex
+        )
+          editTracksInDiagramState.focusedNextTrackIndex = 0;
+      }
+      return;
+    }
+
+    if (meta.D) {
+      if (!diagramsTabPanelState.sections || diagramsTabPanelState.selectingRouteIndex < 0)
+        return;
+      const trackRoute = diagramsTabPanelState.sections[
+        diagramsTabPanelState.selectingDiagramSectionIndex
+      ].routes[diagramsTabPanelState.selectingRouteIndex];
+      if (diagramsTabPanelState.tracksIsEditing) {
+        if (!tracksState.pointingOnTrack || trackId !== tracksState.pointingOnTrack.trackId)
+          return;
+        trackRoute.trackIds.push(tracksState.pointingOnTrack.trackId);
+        trackRoute.stopOffset = tracksState.pointingOnTrack.length;
+        onUpdateTrackList();
+        return;
+      }
+      if (
+        !tracksState.pointingOnTrack
+        || trackId !== tracksState.pointingOnTrack.trackId
+        || trackId !== trackRoute.trackIds[trackRoute.trackIds.length - 1]
+      ) return;
+      trackRoute.stopOffset = tracksState.pointingOnTrack.length;
+    }
+  };
+
+  const handleLineClick = (event: ThreeEvent<MouseEvent>) => {
+    const hit = findLineHit(event);
+    if (!hit) return;
+    if (selectedTab === "switches") {
+      handleSwitchClick(hit.meta.switchConnection);
+      return;
+    }
+    handleTrackClick(hit.meta);
+  };
 
   return <>
-    {renderedTrackIds.map(trackId => {
-      const track = tracks[trackId];
-
-      return selectedTab === "switches"
-        ? <TracksOnSwitchMode
-          key={trackId}
-          track={track as Track}
-          connections={switchConnectionsByTrack.get(trackId) ?? []}
-          isTrackModelVisible={showTrackModels && cullState.initialized && cullState.nearTrackIds[trackId] === true}
-        />
-        : <TracksOnTrackMode
-          key={trackId}
-          track={track as Track}
-          trackId={trackId}
-          tabMode={tabMode}
-          isTrackModelVisible={showTrackModels && cullState.initialized && cullState.nearTrackIds[trackId] === true}
-          isHoveredTrack={hoveredTracks.includes(trackId)}
-          isPointingTrack={pointingOnTrack?.trackId === trackId}
-          isSelectedTrack={selectedTrackIds.includes(trackId)}
-          hasSelectedTracks={selectedTrackIds.length > 0}
-          isHoverConnectedTrack={hoverConnectedTrackIds.has(trackId)}
-        />;
-    })}
+    <BatchedTrackLines
+      points={trackLinePoints}
+      colors={trackLineColors}
+      onPointerOver={updateLinePointer}
+      onPointerMove={updateLinePointer}
+      onPointerOut={handleLinePointerOut}
+      onClick={handleLineClick}
+    />
+    <BatchedTrackModels instances={batchedModelInstances} />
+    {lodModelItems.map((item, index) =>
+      <TrackModel
+        key={`${item.placement.modelPath}-${index}`}
+        track={item.track}
+        from={item.placement.from}
+        to={item.placement.to}
+        isInclined={item.placement.isInclined}
+        tilt={item.placement.tilt}
+        modelPath={item.placement.modelPath}
+        minDistance={item.placement.minDistance}
+        maxDistance={item.placement.maxDistance}
+        isRail={item.placement.isRail}
+        color={item.placement.color}
+        overrideGradients={item.previewGradients}
+      />
+    )}
     <AddingTracks />
     <OffsetTrackPreview />
     <SwitchPlacementPreview />
     {!tracksIsEditing && <PointingOnTrack />}
     <PointingOnTrackDiagramSectionRoute />
-  </>;
-}
-
-const TracksOnTrackMode = memo(function TracksOnTrackMode({
-  track,
-  trackId,
-  tabMode,
-  isTrackModelVisible,
-  isHoveredTrack,
-  isPointingTrack,
-  isSelectedTrack,
-  hasSelectedTracks,
-  isHoverConnectedTrack,
-}: {
-  track: Track;
-  trackId: string;
-  tabMode: string;
-  isTrackModelVisible: boolean;
-  isHoveredTrack: boolean;
-  isPointingTrack: boolean;
-  isSelectedTrack: boolean;
-  hasSelectedTracks: boolean;
-  isHoverConnectedTrack: boolean;
-}) {
-  const selectedTab = tabMode;
-  const { editingTrainFormatId, isAddingTrainFormat, isAddingTrain, pointOnTrack: pointOnTrackOfTrainsTab } = useSnapshot(trainsTabPanelState);
-  const { editingSectionsInDiagramId, selectingDiagramSectionIndex, sections, selectingRouteIndex, tracksIsEditing: diagramTracksIsEditing } = useSnapshot(diagramsTabPanelState);
-  const { editingTrackId, beginCant, endCant, tracksIsEditing, editingTrackIds, isOffsetting } = useSnapshot(tracksSubMenuState);
-  const { isEditingZone: constructionEditing, selectedZoneId: constructionEditingZoneId, isEditingTunnel: tunnelEditing, selectedTunnelId: tunnelEditingId } = useSnapshot(constructionState);
-  const { gradientPoints, trackIds: verticalCurveTrackIds, isEditing: isEditingVerticalCurve } = useSnapshot(verticalCurveEditState, { sync: true });
-  const switches = useStoreData("switches");
-  const { isPlacing: isSwitchPlacing } = useSnapshot(switchPlacementState);
-
-  track = { ...track };
-  if (editingTrackId) {
-    if (trackId === editingTrackId) {
-      if (!isNaN(parseFloat(beginCant)))
-        track.beginCant = parseFloat(beginCant);
-      if (!isNaN(parseFloat(endCant)))
-        track.endCant = parseFloat(endCant);
-    }
-    if (track.idOfTrackOrSwitchConnectedFromStart) {
-      if (track.connectedFromStartIsTrack) {
-        if (track.idOfTrackOrSwitchConnectedFromStart === editingTrackId) {
-          if (track.connectedFromStartIsToEnd) {
-            if (!isNaN(parseFloat(endCant)))
-              track.beginCant = parseFloat(endCant);
-          } else if (!isNaN(parseFloat(beginCant)))
-            track.beginCant = -parseFloat(beginCant);
-        }
-      } else {
-        const railroadSwitch = switches[track.idOfTrackOrSwitchConnectedFromStart];
-        const connectedTrackId = railroadSwitch.connectedTrackIds[railroadSwitch.currentConnected];
-        if (connectedTrackId === editingTrackId) {
-          if (railroadSwitch.isConnectedToEnd[railroadSwitch.currentConnected]) {
-            if (!isNaN(parseFloat(endCant)))
-              track.beginCant = parseFloat(endCant);
-          } else if (!isNaN(parseFloat(beginCant)))
-            track.beginCant = -parseFloat(beginCant);
-        }
-      }
-    }
-    if (track.idOfTrackOrSwitchConnectedFromEnd) {
-      if (track.connectedFromEndIsTrack) {
-        if (track.idOfTrackOrSwitchConnectedFromEnd === editingTrackId) {
-          if (track.connectedFromEndIsToEnd) {
-            if (!isNaN(parseFloat(endCant)))
-              track.endCant = -parseFloat(endCant);
-          } else if (!isNaN(parseFloat(beginCant)))
-            track.endCant = parseFloat(beginCant);
-        }
-      } else {
-        const railroadSwitch = switches[track.idOfTrackOrSwitchConnectedFromEnd];
-        const connectedTrackId = railroadSwitch.connectedTrackIds[railroadSwitch.currentConnected];
-        if (connectedTrackId === editingTrackId) {
-          if (railroadSwitch.isConnectedToEnd[railroadSwitch.currentConnected]) {
-            if (!isNaN(parseFloat(endCant)))
-              track.endCant = -parseFloat(endCant);
-          } else if (!isNaN(parseFloat(beginCant)))
-            track.endCant = parseFloat(beginCant);
-        }
-      }
-    }
-  }
-
-  const color = useTrackColorOnTrackMode(trackId, selectedTab, {
-    isHoveredTrack,
-    isPointingTrack,
-    isSelectedTrack,
-    hasSelectedTracks,
-    isHoverConnectedTrack,
-  });
-
-  // イベント�E条件
-  const T = selectedTab === "trains" // 名前変更
-    && (isAddingTrainFormat || editingTrainFormatId || isAddingTrain)
-    && !pointOnTrackOfTrainsTab;
-  const D = selectedTab === "diagrams"
-    && editingSectionsInDiagramId
-    && 0 <= selectingDiagramSectionIndex;
-  const eventIsEnable =
-    selectedTab === "tracks"
-    || selectedTab === "switches"
-    || T
-    || D
-    || tracksIsEditing
-    || isOffsetting
-    || constructionEditing
-    || tunnelEditing;
-  const isSelectable =
-    (selectedTab === "tracks" && !tracksSubMenuState.isAddingCurve && !tracksIsEditing && !isOffsetting)
-    || (selectedTab === "switches" && isSwitchPlacing)
-    || constructionEditing
-    || tunnelEditing;
-  let isHoverable = isSelectable;
-  let isPointableOnTrack = T || (selectedTab === "switches" && isSwitchPlacing);
-
-  // 表示も編集操作も不要な軌道は座標・カント計算を省く
-  const needsGeometry = isTrackModelVisible || eventIsEnable;
-  const { length, trackModels } = track;
-  const geometryData = needsGeometry
-    ? getLengthOfPoints(track, false, trackId, gradientPoints, verticalCurveTrackIds, isEditingVerticalCurve, editingTrackIds)
-    : undefined;
-  const lengthOfPoints = geometryData?.lengthOfPoints ?? [];
-  const previewGradients = geometryData?.previewGradients;
-  const points = needsGeometry
-    ? lengthOfPoints.map(length => getPosition(track, length, previewGradients))
-    : [];
-
-  const cantList: number[] = [];
-  if (needsGeometry) {
-    for (let i = 1; i < lengthOfPoints.length; i++)
-      cantList.push(getCant(track, (i - 0.5) * length / (lengthOfPoints.length - 1)));
-  }
-
-  if (tracksIsEditing) {
-    if (!editingTrackIds.length) {
-      isHoverable = true;
-      isPointableOnTrack = true;
-    } else {
-      const lastTrackId = editingTrackIds[editingTrackIds.length - 1];
-      const connectedTracks = getConnectedTracks(store.data.tracks[lastTrackId], [...editingTrackIds]);
-      if (connectedTracks.includes(trackId)) {
-        isHoverable = true;
-        isPointableOnTrack = true;
-      }
-    }
-  }
-
-  if (isOffsetting) {
-    if (!editingTrackIds.length) {
-      isHoverable = true;
-      isPointableOnTrack = true;
-    } else {
-      const lastTrackId = editingTrackIds[editingTrackIds.length - 1];
-      const connectedTracks = getConnectedTracks(store.data.tracks[lastTrackId], [...editingTrackIds]);
-      if (connectedTracks.includes(trackId)) {
-        isHoverable = true;
-        isPointableOnTrack = true;
-      }
-    }
-  }
-
-  if (D && sections && 0 <= selectingRouteIndex) {
-    const trackRoute = sections[selectingDiagramSectionIndex].routes[selectingRouteIndex];
-    if (diagramTracksIsEditing) {
-      if (!trackRoute.trackIds.length) {
-        isHoverable = true;
-        isPointableOnTrack = true;
-      }
-    } else if (trackId === trackRoute.trackIds[trackRoute.trackIds.length - 1])
-      isPointableOnTrack = true;
-  }
-
-  return <>
-    {isTrackModelVisible && points.map((_, pointIndex) => {
-      if (pointIndex === 0) return null;
-
-      return <Fragment key={pointIndex}>
-        {trackModels.map((trackModel, modelIndex) => {
-          // レール用の3Dモデル
-          if (
-            trackModel.interval !== 0
-            || lengthOfPoints[pointIndex] < trackModel.start
-            || trackModel.end !== -1 && trackModel.end < lengthOfPoints[pointIndex - 1]
-          ) return;
-
-          return <TrackModel
-            key={modelIndex}
-            track={track}
-            from={Math.max(lengthOfPoints[pointIndex - 1], trackModel.start)}
-            to={Math.min(lengthOfPoints[pointIndex], trackModel.end === -1 ? track.length : trackModel.end)}
-            isInclined={trackModel.isInclined}
-            tilt={trackModel.isTilting ? cantList[pointIndex - 1] : 0}
-            modelPath={trackModel.modelPath}
-            minDistance={trackModel.minDistance}
-            maxDistance={trackModel.maxDistance}
-            overrideGradients={previewGradients}
-            isRail={true}
-            color={color}
-          />;
-        })}
-      </Fragment>;
-    })}
-    {isTrackModelVisible && trackModels.map((trackModel, modelIndex) => {
-      // 非連続設置の3Dモデル
-      if (trackModel.start === trackModel.end)
-        return <TrackModel
-          key={modelIndex}
-          track={track}
-          from={trackModel.start}
-          to={trackModel.start + trackModel.span}
-          isInclined={trackModel.isInclined}
-          tilt={trackModel.isTilting ? getCant(track, trackModel.start) : 0}
-          modelPath={trackModel.modelPath}
-          minDistance={trackModel.minDistance}
-          maxDistance={trackModel.maxDistance}
-          color={color}
-          overrideGradients={previewGradients}
-        />;
-
-      // 非レール用の3Dモデル
-      if (trackModel.interval === 0) return;
-
-      const length = (trackModel.end === -1 ? track.length : trackModel.end) - trackModel.start;
-      const modelCount = Math.round(length / trackModel.interval);
-
-      return <Fragment key={modelIndex}>
-        {[...Array(modelCount)].map((_, index) =>
-          <TrackModel
-            key={index}
-            track={track}
-            from={trackModel.start + length * index / modelCount}
-            to={
-              trackModel.span === 0
-                ? trackModel.start + length * index / modelCount
-                : trackModel.span === -1
-                  ? trackModel.start + length * (index + 1) / modelCount
-                  : trackModel.start + length * index / modelCount + trackModel.span
-            }
-            isInclined={trackModel.isInclined}
-            tilt={trackModel.isTilting ? getCant(track, length * (index - 0.5) / modelCount) : 0}
-            modelPath={trackModel.modelPath}
-            minDistance={trackModel.minDistance}
-            maxDistance={trackModel.maxDistance}
-            color={color}
-            overrideGradients={previewGradients}
-          />
-        )}
-      </Fragment>;
-    })}
-    {eventIsEnable && <TrackLine
-      points={points}
-      color={color || "#000"}
-      onPointerOver={() => {
-        if (!isHoverable) return;
-
-        tracksState.hoveredTracks.push(trackId);
-      }}
-      onPointerMove={e => {
-        if (!isPointableOnTrack) return;
-
-        tracksState.pointingOnTrack = {
-          trackId,
-          length: Math.min(track.length, Math.max(0, getLength(e.intersections[0].point, track))),
-        };
-      }}
-      onPointerOut={() => {
-        const index = tracksState.hoveredTracks.findIndex(value => value === trackId);
-
-        if (0 <= index)
-          tracksState.hoveredTracks.splice(index, 1);
-
-        if (tracksState.pointingOnTrack?.trackId === trackId)
-          tracksState.pointingOnTrack = undefined;
-      }}
-      onClick={() => {
-        // 造成ゾーン編集中: クリックした軌道をゾーンへ割り当てる
-        if (constructionEditing && constructionEditingZoneId) {
-          const zone = store.data.constructionZones[constructionEditingZoneId];
-          if (!zone) return;
-
-          const isFirstAssignment = !zone.trackId;
-          const assignedTrack = store.data.tracks[trackId];
-          const nextZone = isFirstAssignment && assignedTrack
-            ? { ...zone, trackId, startLength: 0, endLength: assignedTrack.length }
-            : { ...zone, trackId };
-          store.data.constructionZones[constructionEditingZoneId] = nextZone;
-          if (socket && socket.readyState === WebSocket.OPEN)
-            send(socket, MessageCode.FROM_CLIENT_SET_PROP, [["constructionZones", nextZone.id], nextZone]);
-          return;
-        }
-
-        // トンネル編集中: クリックした軌道をトンネルへ割り当てる
-        if (tunnelEditing && tunnelEditingId) {
-          const tunnel = store.data.tunnels[tunnelEditingId];
-          if (!tunnel) return;
-
-          const isFirstAssignment = !tunnel.trackId;
-          const assignedTrack = store.data.tracks[trackId];
-          const nextTunnel = isFirstAssignment && assignedTrack
-            ? { ...tunnel, trackId, startLength: 0, endLength: assignedTrack.length }
-            : { ...tunnel, trackId };
-          store.data.tunnels[tunnelEditingId] = nextTunnel;
-          if (socket && socket.readyState === WebSocket.OPEN)
-            send(socket, MessageCode.FROM_CLIENT_SET_PROP, [["tunnels", nextTunnel.id], nextTunnel]);
-          return;
-        }
-
-        if (isSelectable) {
-          const index = tracksState.selectedTrackIds.findIndex(value => value === trackId);
-
-          if (0 <= index)
-            tracksState.selectedTrackIds.splice(index, 1);
-          else
-            tracksState.selectedTrackIds.push(trackId);
-        }
-
-        // 分岐器敷設モード
-        if (selectedTab === "switches" && isSwitchPlacing) {
-          if (!tracksState.pointingOnTrack || trackId !== tracksState.pointingOnTrack.trackId) return;
-
-          switchPlacementState.mainTrackId = trackId;
-          switchPlacementState.mainTrackLength = tracksState.pointingOnTrack.length;
-          return;
-        }
-
-        if (T) {
-          if (!tracksState.pointingOnTrack || trackId !== tracksState.pointingOnTrack.trackId) return;
-
-          trainsTabPanelState.pointOnTrack = tracksState.pointingOnTrack;
-          tracksState.pointingOnTrack = undefined;
-        }
-
-        if (tracksIsEditing) {
-          if (!tracksState.pointingOnTrack || trackId !== tracksState.pointingOnTrack.trackId) return;
-
-          if (!editingTrackIds.length) {
-            tracksSubMenuState.editingTrackIds = [trackId];
-          } else {
-            const lastTrackId = editingTrackIds[editingTrackIds.length - 1];
-            const connectedTracks = getConnectedTracks(store.data.tracks[lastTrackId], [...editingTrackIds]);
-            if (connectedTracks.includes(trackId)) {
-              tracksSubMenuState.editingTrackIds = [...editingTrackIds, trackId];
-            }
-          }
-          // Update next track list
-          if (editingTrackIds.length) {
-            const lastTrackId = editingTrackIds[editingTrackIds.length - 1];
-            const track = store.data.tracks[lastTrackId];
-            editTracksInDiagramState.nextTrackIds = getConnectedTracks(track, [...editingTrackIds]);
-            if (editTracksInDiagramState.focusedNextTrackIndex === -1 || editTracksInDiagramState.nextTrackIds.length <= editTracksInDiagramState.focusedNextTrackIndex)
-              editTracksInDiagramState.focusedNextTrackIndex = 0;
-          }
-          return;
-        }
-
-        if (isOffsetting) {
-          if (!tracksState.pointingOnTrack || trackId !== tracksState.pointingOnTrack.trackId) return;
-
-          if (!editingTrackIds.length) {
-            tracksSubMenuState.editingTrackIds = [trackId];
-          } else {
-            const lastTrackId = editingTrackIds[editingTrackIds.length - 1];
-            const connectedTracks = getConnectedTracks(store.data.tracks[lastTrackId], [...editingTrackIds]);
-            if (connectedTracks.includes(trackId)) {
-              tracksSubMenuState.editingTrackIds = [...editingTrackIds, trackId];
-            }
-          }
-          // Update next track list
-          if (editingTrackIds.length) {
-            const lastTrackId = editingTrackIds[editingTrackIds.length - 1];
-            const track = store.data.tracks[lastTrackId];
-            editTracksInDiagramState.nextTrackIds = getConnectedTracks(track, [...editingTrackIds]);
-            if (editTracksInDiagramState.focusedNextTrackIndex === -1 || editTracksInDiagramState.nextTrackIds.length <= editTracksInDiagramState.focusedNextTrackIndex)
-              editTracksInDiagramState.focusedNextTrackIndex = 0;
-          }
-          return;
-        }
-
-        if (D) {
-          if (!diagramsTabPanelState.sections || diagramsTabPanelState.selectingRouteIndex < 0) return;
-
-          const trackRoute = diagramsTabPanelState.sections[diagramsTabPanelState.selectingDiagramSectionIndex].routes[diagramsTabPanelState.selectingRouteIndex];
-          if (diagramsTabPanelState.tracksIsEditing) {
-            if (!tracksState.pointingOnTrack || trackId !== tracksState.pointingOnTrack.trackId) return;
-
-            trackRoute.trackIds.push(tracksState.pointingOnTrack.trackId);
-            trackRoute.stopOffset = tracksState.pointingOnTrack.length;
-            onUpdateTrackList();
-            return;
-          }
-
-          if (
-            !tracksState.pointingOnTrack
-            || trackId !== tracksState.pointingOnTrack.trackId
-            || trackId !== trackRoute.trackIds[trackRoute.trackIds.length - 1]
-          ) return;
-          trackRoute.stopOffset = tracksState.pointingOnTrack.length;
-        }
-      }}
-    />}
-  </>;
-});
-
-type SwitchConnection = {
-  switchId: string;
-  isConnectedToEnd: boolean;
-  isCurrent: boolean;
-};
-
-function TracksOnSwitchMode({
-  track,
-  connections,
-  isTrackModelVisible,
-}: {
-  track: Track;
-  connections: readonly SwitchConnection[];
-  isTrackModelVisible: boolean;
-}) {
-  const { lengthOfPoints, previewGradients } = getLengthOfPoints(track, true);
-  const points = lengthOfPoints.map(length => getPosition(track, length, previewGradients));
-  const { length, trackModels } = track;
-  const cantList: number[] = [];
-  if (isTrackModelVisible) {
-    for (let index = 1; index < lengthOfPoints.length; index++)
-      cantList.push(getCant(track, (index - 0.5) * length / (lengthOfPoints.length - 1)));
-  }
-
-  const startConnection = connections.find(connection => !connection.isConnectedToEnd);
-  const endConnection = connections.find(connection => connection.isConnectedToEnd);
-  const colorStart = startConnection ? (startConnection.isCurrent ? "#0f0" : "#f00") : undefined;
-  const colorEnd = endConnection ? (endConnection.isCurrent ? "#0f0" : "#f00") : undefined;
-
-  const handleClick = (connection: SwitchConnection | undefined) => {
-    if (!connection) return;
-
-    const railroadSwitch = store.data.switches[connection.switchId];
-    if (!railroadSwitch) return;
-
-    let newCurrentConnected = railroadSwitch.currentConnected + 1;
-    if (railroadSwitch.connectedTrackIds.length <= newCurrentConnected) newCurrentConnected = -1;
-
-    send(socket, MessageCode.FROM_CLIENT_SWITCH_TRACK, [connection.switchId, newCurrentConnected]);
-  };
-
-  return <>
-    {isTrackModelVisible && points.map((_, pointIndex) => {
-      if (pointIndex === 0) return null;
-
-      return <Fragment key={pointIndex}>
-        {trackModels.map((trackModel, modelIndex) => {
-          if (
-            trackModel.interval !== 0
-            || lengthOfPoints[pointIndex] < trackModel.start
-            || trackModel.end !== -1 && trackModel.end < lengthOfPoints[pointIndex - 1]
-          ) return;
-
-          return <TrackModel
-            key={modelIndex}
-            track={track}
-            from={Math.max(lengthOfPoints[pointIndex - 1], trackModel.start)}
-            to={Math.min(lengthOfPoints[pointIndex], trackModel.end === -1 ? track.length : trackModel.end)}
-            isInclined={trackModel.isInclined}
-            tilt={trackModel.isTilting ? cantList[pointIndex - 1] : 0}
-            modelPath={trackModel.modelPath}
-            minDistance={trackModel.minDistance}
-            maxDistance={trackModel.maxDistance}
-            overrideGradients={previewGradients}
-            isRail={true}
-          />;
-        })}
-      </Fragment>;
-    })}
-    {isTrackModelVisible && trackModels.map((trackModel, modelIndex) => {
-      if (trackModel.start === trackModel.end)
-        return <TrackModel
-          key={modelIndex}
-          track={track}
-          from={trackModel.start}
-          to={trackModel.start + trackModel.span}
-          isInclined={trackModel.isInclined}
-          tilt={trackModel.isTilting ? getCant(track, trackModel.start) : 0}
-          modelPath={trackModel.modelPath}
-          minDistance={trackModel.minDistance}
-          maxDistance={trackModel.maxDistance}
-          overrideGradients={previewGradients}
-        />;
-
-      if (trackModel.interval === 0) return;
-
-      const modelLength = (trackModel.end === -1 ? track.length : trackModel.end) - trackModel.start;
-      const modelCount = Math.round(modelLength / trackModel.interval);
-
-      return <Fragment key={modelIndex}>
-        {[...Array(modelCount)].map((_, index) =>
-          <TrackModel
-            key={index}
-            track={track}
-            from={trackModel.start + modelLength * index / modelCount}
-            to={
-              trackModel.span === 0
-                ? trackModel.start + modelLength * index / modelCount
-                : trackModel.span === -1
-                  ? trackModel.start + modelLength * (index + 1) / modelCount
-                  : trackModel.start + modelLength * index / modelCount + trackModel.span
-            }
-            isInclined={trackModel.isInclined}
-            tilt={trackModel.isTilting ? getCant(track, modelLength * (index - 0.5) / modelCount) : 0}
-            modelPath={trackModel.modelPath}
-            minDistance={trackModel.minDistance}
-            maxDistance={trackModel.maxDistance}
-            overrideGradients={previewGradients}
-          />
-        )}
-      </Fragment>;
-    })}
-    {connections.length > 0 && <TrackLine
-      points={points.slice(0, points.length / 2 + 1)}
-      color={colorStart || "#000"}
-      onPointerOver={() => {
-        if (startConnection) tracksState.hoveredSwitch = startConnection.switchId;
-      }}
-      onPointerOut={() => {
-        if (startConnection && tracksState.hoveredSwitch === startConnection.switchId)
-          tracksState.hoveredSwitch = "";
-      }}
-      onClick={() => handleClick(startConnection)}
-    />}
-    {connections.length > 0 && <TrackLine
-      points={points.slice(points.length / 2)}
-      color={colorEnd || "#000"}
-      onPointerOver={() => {
-        if (endConnection) tracksState.hoveredSwitch = endConnection.switchId;
-      }}
-      onPointerOut={() => {
-        if (endConnection && tracksState.hoveredSwitch === endConnection.switchId)
-          tracksState.hoveredSwitch = "";
-      }}
-      onClick={() => handleClick(endConnection)}
-    />}
   </>;
 }
 
@@ -1375,7 +1450,35 @@ function getTrackTypeColor(track: Track): string | undefined {
   return "#ff0"; // 直線は黄
 }
 
-function useTrackColorOnTrackMode(
+
+type TrackColorContext = {
+  isAddingCurve: boolean;
+  isEditingModels: boolean;
+  tracksIsEditing: boolean;
+  editingTrackIds: readonly string[];
+  isOffsetting: boolean;
+  showTrackTypes: boolean;
+  showShortTracks: boolean;
+  shortTrackThreshold: number;
+  sections: readonly { routes: readonly { trackIds: readonly string[] }[] }[];
+  selectingDiagramSectionIndex: number;
+  selectingRouteIndex: number;
+  diagramTracksIsEditing: boolean;
+  focusedNextTrackIndex: number;
+  nextTrackIds: readonly string[];
+  tracks: { [trackId: string]: unknown };
+  isSwitchPlacing: boolean;
+  mainTrackId: string;
+  constructionEditing: boolean;
+  constructionEditingZoneId: string;
+  constructionZones: { [id: string]: { trackId?: string } };
+  tunnelEditing: boolean;
+  tunnelEditingId: string;
+  tunnels: { [id: string]: { trackId?: string } };
+};
+
+function getTrackColorOnTrackMode(
+  context: TrackColorContext,
   trackId: string,
   selectedTab: string,
   hoverState: {
@@ -1393,46 +1496,58 @@ function useTrackColorOnTrackMode(
     hasSelectedTracks,
     isHoverConnectedTrack,
   } = hoverState;
-  const { isAddingCurve, isEditingModels, tracksIsEditing, editingTrackIds, isOffsetting, showTrackTypes, showShortTracks, shortTrackThreshold } = useSnapshot(tracksSubMenuState);
-  const { sections, selectingDiagramSectionIndex, selectingRouteIndex, tracksIsEditing: diagramTracksIsEditing } = useSnapshot(diagramsTabPanelState);
-  const { focusedNextTrackIndex, nextTrackIds } = useSnapshot(editTracksInDiagramState);
-  const tracks = useStoreData("tracks");
-  const { isPlacing: isSwitchPlacing, mainTrackId } = useSnapshot(switchPlacementState);
-  const { isEditingZone: constructionEditing, selectedZoneId: constructionEditingZoneId, isEditingTunnel: tunnelEditing, selectedTunnelId: tunnelEditingId } = useSnapshot(constructionState);
-  const constructionZones = useStoreData("constructionZones");
-  const tunnels = useStoreData("tunnels");
+  const {
+    isAddingCurve,
+    isEditingModels,
+    tracksIsEditing,
+    editingTrackIds,
+    isOffsetting,
+    showTrackTypes,
+    showShortTracks,
+    shortTrackThreshold,
+    sections,
+    selectingDiagramSectionIndex,
+    selectingRouteIndex,
+    diagramTracksIsEditing,
+    focusedNextTrackIndex,
+    nextTrackIds,
+    tracks,
+    isSwitchPlacing,
+    mainTrackId,
+    constructionEditing,
+    constructionEditingZoneId,
+    constructionZones,
+    tunnelEditing,
+    tunnelEditingId,
+    tunnels,
+  } = context;
 
   if (isAddingCurve) return "#888";
 
-  // 造成ゾーン編集中: 選択中の軌道を水色で強調表示する
   if (constructionEditing) {
-    const editingZone = constructionEditingZoneId ? constructionZones[constructionEditingZoneId] : undefined;
+    const editingZone = constructionEditingZoneId
+      ? constructionZones[constructionEditingZoneId]
+      : undefined;
     if (editingZone && trackId === editingZone.trackId) return "#0ff";
-    if (isHoveredTrack || isPointingTrack)
-      return "#ff0";
+    if (isHoveredTrack || isPointingTrack) return "#ff0";
     return undefined;
   }
 
-  // トンネル編集中: 選択中の軌道をオレンジ色で強調表示する
   if (tunnelEditing) {
     const editingTunnel = tunnelEditingId ? tunnels[tunnelEditingId] : undefined;
     if (editingTunnel && trackId === editingTunnel.trackId) return "#f90";
-    if (isHoveredTrack || isPointingTrack)
-      return "#ff0";
+    if (isHoveredTrack || isPointingTrack) return "#ff0";
     return undefined;
   }
 
-  // 分岐器敷設モード
   if (selectedTab === "switches" && isSwitchPlacing) {
     if (trackId === mainTrackId) return "#f00";
-    if (isHoveredTrack || isPointingTrack)
-      return "#ff0";
+    if (isHoveredTrack || isPointingTrack) return "#ff0";
     return;
   }
 
   if (tracksIsEditing || isOffsetting) {
     if (editingTrackIds.includes(trackId)) return "#f0f";
-
     if (nextTrackIds.length) {
       if (0 <= focusedNextTrackIndex
         && trackId === nextTrackIds[focusedNextTrackIndex])
@@ -1442,42 +1557,27 @@ function useTrackColorOnTrackMode(
     }
   }
 
-  if (isHoveredTrack || isPointingTrack)
-    return "#ff0";
+  if (isHoveredTrack || isPointingTrack) return "#ff0";
 
   if (selectedTab === "tracks") {
     if (isEditingModels) return;
-
     if (tracksIsEditing) return;
-
     if (isSelectedTrack) return "#f00";
-
     if (isHoverConnectedTrack) return "#00f";
-
-    // 軌道タイプ別の色付け�E�非選択�E非編雁E��のみ�E�E
     if (showTrackTypes && !tracksIsEditing && !isOffsetting && !hasSelectedTracks) {
       const track = tracks[trackId];
-      if (track) {
-        return getTrackTypeColor(track as unknown as Track);
-      }
+      if (track) return getTrackTypeColor(track as Track);
     }
-
-    // 短い軌道のハイライト
     if (showShortTracks) {
-      const track = tracks[trackId];
-      if (track && track.length < shortTrackThreshold) {
-        return "#f0f"; // 短い軌道はマゼンタ
-      }
+      const track = tracks[trackId] as Track | undefined;
+      if (track && track.length < shortTrackThreshold) return "#f0f";
     }
   } else if (sections.length) {
-    const routes = sections[selectingDiagramSectionIndex].routes;
-
+    const routes = sections[selectingDiagramSectionIndex]?.routes ?? [];
     for (let i = 0; i < routes.length; i++) {
       if (selectingRouteIndex < 0 || i === selectingRouteIndex) {
         const trackRoute = routes[i];
-
         if (trackRoute.trackIds.includes(trackId)) return "#f0f";
-
         if (diagramTracksIsEditing) {
           if (nextTrackIds.length) {
             if (0 <= focusedNextTrackIndex

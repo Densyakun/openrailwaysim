@@ -13,6 +13,16 @@ import {
   consume2DNavigationNorthUpRequest,
 } from './camera2DNavigation'
 import { markCameraMovement } from './cameraMotion'
+import {
+  addCameraInertiaResetListener,
+  applyCameraInertia,
+  captureCameraInertiaSample,
+  createCameraInertiaInteraction,
+  isCameraInertiaSignificant,
+  updateCameraInertiaVelocity,
+  type CameraInertia,
+  type CameraInertiaInteraction,
+} from './cameraInertia'
 
 export type ControlsRefs = {
   [key: string]: OrbitControlsImpl
@@ -37,6 +47,9 @@ export const cameraControlsState = proxy<{
   target: new THREE.Vector3(),
 })
 
+const INERTIA_ROTATION_DECAY = 5;
+const INERTIA_ROTATION_STOP_SPEED = 0.005;
+
 export default function CameraControls() {
   const { cameraRefs, mainCameraKey } = useSnapshot(camerasState)
   const { mainControlsKey } = useSnapshot(cameraControlsModeState)
@@ -46,7 +59,11 @@ export default function CameraControls() {
 
   const isPreviewMode = !!editingTrainFormat && selectedTab === "trains";
   const is2DEditing = mainCameraKey === "orthographicCamera"
-    && (selectedTab === "featureCollections" || selectedTab === "tracks");
+    && (
+      selectedTab === "featureCollections"
+      || selectedTab === "tracks"
+      || selectedTab === "switches"
+    );
   const activeControlsKey = isPreviewMode ? "orbitControls" : mainControlsKey;
 
   const orbitControlsRef = React.useRef<OrbitControlsImpl | null>(null);
@@ -54,6 +71,21 @@ export default function CameraControls() {
   const lastTarget = React.useRef(new THREE.Vector3());
   const topDownHeightRef = React.useRef(0);
   const rotation2DAngleRef = React.useRef(0);
+  const rotationInertiaRef = React.useRef(0);
+  const rotationDragRef = React.useRef<{
+    pointerId: number | null;
+    lastX: number;
+    lastTime: number;
+    velocity: number;
+  }>({
+    pointerId: null,
+    lastX: 0,
+    lastTime: 0,
+    velocity: 0,
+  });
+  const pointerDownRef = React.useRef(false);
+  const interactionRef = React.useRef<CameraInertiaInteraction | null>(null);
+  const inertiaRef = React.useRef<CameraInertia | null>(null);
   const lastCameraMotionRef = React.useRef<{
     position: THREE.Vector3;
     target: THREE.Vector3;
@@ -61,6 +93,29 @@ export default function CameraControls() {
   } | null>(null);
   const is2DEditingRef = React.useRef(false);
   is2DEditingRef.current = is2DEditing;
+  const activeCameraRef = React.useRef<(THREE.Camera & { zoom?: number }) | null>(null);
+  const currentCamera = cameraRefs[mainCameraKey] as (THREE.Camera & { zoom?: number }) | undefined;
+  activeCameraRef.current = currentCamera ?? null;
+
+  const getActiveControls = React.useCallback(() => {
+    return activeControlsKey === "mapControls"
+      ? mapControlsRef.current
+      : orbitControlsRef.current;
+  }, [activeControlsKey]);
+
+  React.useEffect(() => {
+    interactionRef.current = null;
+    inertiaRef.current = null;
+    rotationInertiaRef.current = 0;
+    rotationDragRef.current.pointerId = null;
+    rotationDragRef.current.velocity = 0;
+  }, [activeControlsKey, mainCameraKey, is2DEditing, isPreviewMode]);
+
+  React.useEffect(() => addCameraInertiaResetListener(() => {
+    interactionRef.current = null;
+    inertiaRef.current = null;
+    rotationInertiaRef.current = 0;
+  }), []);
 
   React.useEffect(() => {
     const element = gl.domElement;
@@ -71,9 +126,19 @@ export default function CameraControls() {
       event.button === 2 || (event.button === 0 && event.shiftKey);
 
     const handlePointerDown = (event: PointerEvent) => {
+      pointerDownRef.current = true;
+      rotationInertiaRef.current = 0;
+      inertiaRef.current = null;
+      interactionRef.current = null;
       if (!is2DEditingRef.current || !isRotateButton(event)) return;
       activePointerId = event.pointerId;
       lastX = event.clientX;
+      rotationDragRef.current = {
+        pointerId: event.pointerId,
+        lastX: event.clientX,
+        lastTime: performance.now(),
+        velocity: 0,
+      };
       element.setPointerCapture?.(event.pointerId);
       event.preventDefault();
       event.stopPropagation();
@@ -81,9 +146,18 @@ export default function CameraControls() {
 
     const handlePointerMove = (event: PointerEvent) => {
       if (activePointerId !== event.pointerId) return;
+      const now = performance.now();
       const deltaX = event.clientX - lastX;
       lastX = event.clientX;
-      rotation2DAngleRef.current -= deltaX * 0.01;
+      const drag = rotationDragRef.current;
+      const dt = (now - drag.lastTime) / 1000;
+      const angleDelta = -deltaX * 0.01;
+      rotation2DAngleRef.current += angleDelta;
+      if (dt > 0.0005) {
+        const instantaneousVelocity = angleDelta / dt;
+        drag.velocity += (instantaneousVelocity - drag.velocity) * 0.5;
+        drag.lastTime = now;
+      }
       markCameraMovement();
       event.preventDefault();
       event.stopPropagation();
@@ -92,9 +166,19 @@ export default function CameraControls() {
     const handlePointerUp = (event: PointerEvent) => {
       if (activePointerId !== event.pointerId) return;
       activePointerId = null;
+      const drag = rotationDragRef.current;
+      const elapsed = performance.now() - drag.lastTime;
+      rotationInertiaRef.current = elapsed < 100 ? drag.velocity : 0;
+      drag.pointerId = null;
+      drag.velocity = 0;
+      pointerDownRef.current = false;
       element.releasePointerCapture?.(event.pointerId);
       event.preventDefault();
       event.stopPropagation();
+    };
+
+    const handleWindowPointerUp = () => {
+      pointerDownRef.current = false;
     };
 
     const handleContextMenu = (event: MouseEvent) => {
@@ -106,20 +190,18 @@ export default function CameraControls() {
     element.addEventListener('pointerup', handlePointerUp, true);
     element.addEventListener('pointercancel', handlePointerUp, true);
     element.addEventListener('contextmenu', handleContextMenu, true);
+    window.addEventListener('pointerup', handleWindowPointerUp);
+    window.addEventListener('pointercancel', handleWindowPointerUp);
     return () => {
       element.removeEventListener('pointerdown', handlePointerDown, true);
       element.removeEventListener('pointermove', handlePointerMove, true);
       element.removeEventListener('pointerup', handlePointerUp, true);
       element.removeEventListener('pointercancel', handlePointerUp, true);
       element.removeEventListener('contextmenu', handleContextMenu, true);
+      window.removeEventListener('pointerup', handleWindowPointerUp);
+      window.removeEventListener('pointercancel', handleWindowPointerUp);
     };
   }, [gl]);
-
-  const getActiveControls = React.useCallback(() => {
-    return activeControlsKey === "mapControls"
-      ? mapControlsRef.current
-      : orbitControlsRef.current;
-  }, [activeControlsKey]);
 
   const syncTarget = React.useCallback((controls: OrbitControlsImpl | MapControlsImpl) => {
     if (lastTarget.current.distanceToSquared(controls.target) < 1e-8) return;
@@ -162,6 +244,45 @@ export default function CameraControls() {
     if (controls) syncTarget(controls);
   }, [syncTarget]);
 
+  const handleControlsStart = React.useCallback(() => {
+    inertiaRef.current = null;
+    const controls = getActiveControls();
+    const activeCamera = activeCameraRef.current;
+    if (
+      !controls
+      || !activeCamera
+      || !pointerDownRef.current
+    ) {
+      interactionRef.current = null;
+      return;
+    }
+    interactionRef.current = createCameraInertiaInteraction(
+      captureCameraInertiaSample(activeCamera, controls, performance.now()),
+    );
+  }, [getActiveControls]);
+
+  const handleControlsEnd = React.useCallback(() => {
+    const interaction = interactionRef.current;
+    interactionRef.current = null;
+    if (!interaction || !pointerDownRef.current) {
+      inertiaRef.current = null;
+      return;
+    }
+    const controls = getActiveControls();
+    const activeCamera = activeCameraRef.current;
+    if (!controls || !activeCamera) {
+      inertiaRef.current = null;
+      return;
+    }
+    updateCameraInertiaVelocity(
+      interaction,
+      captureCameraInertiaSample(activeCamera, controls, performance.now()),
+    );
+    inertiaRef.current = isCameraInertiaSignificant(interaction.velocity)
+      ? { velocity: interaction.velocity }
+      : null;
+  }, [getActiveControls]);
+
   React.useEffect(() => {
     const controls = getActiveControls();
     if (!controls) return;
@@ -189,12 +310,55 @@ export default function CameraControls() {
     }
   }, [isPreviewMode, activeControlsKey, camera, getActiveControls]);
 
-  useFrame(() => {
+  useFrame((_, delta) => {
     measurePerformance("Camera update", () => {
       const controls = getActiveControls();
+      const activeCamera = activeCameraRef.current;
+
+      if (controls && activeCamera) {
+        if (interactionRef.current) {
+          updateCameraInertiaVelocity(
+            interactionRef.current,
+            captureCameraInertiaSample(activeCamera, controls, performance.now()),
+          );
+        }
+
+        if (!pointerDownRef.current && inertiaRef.current) {
+          const shouldContinue = applyCameraInertia(
+            inertiaRef.current,
+            activeCamera,
+            controls,
+            delta,
+            is2DEditingRef.current,
+          );
+          if (!shouldContinue) inertiaRef.current = null;
+          markCameraMovement();
+        }
+
+        if (
+          is2DEditingRef.current
+          && !pointerDownRef.current
+          && rotationDragRef.current.pointerId === null
+        ) {
+          const rotationVelocity = rotationInertiaRef.current;
+          if (rotationVelocity !== 0) {
+            const dt = Math.min(Math.max(delta, 0), 0.1);
+            if (dt > 0) {
+              rotation2DAngleRef.current += rotationVelocity * dt;
+              const nextVelocity = rotationVelocity * Math.exp(-INERTIA_ROTATION_DECAY * dt);
+              rotationInertiaRef.current = Math.abs(nextVelocity) < INERTIA_ROTATION_STOP_SPEED
+                ? 0
+                : nextVelocity;
+              markCameraMovement();
+            }
+          }
+        } else if (!is2DEditingRef.current) {
+          rotationInertiaRef.current = 0;
+        }
+      }
+
       if (controls) syncTarget(controls);
 
-      const activeCamera = cameraRefs[mainCameraKey] as (THREE.Camera & { zoom?: number }) | undefined;
       const checkCameraMovement = () => {
         if (!controls || !activeCamera) return;
         const previous = lastCameraMotionRef.current;
@@ -217,6 +381,7 @@ export default function CameraControls() {
       if (!is2DEditing) {
         topDownHeightRef.current = 0;
         rotation2DAngleRef.current = 0;
+        rotationInertiaRef.current = 0;
         clear2DNavigationNorthUpRequest();
         checkCameraMovement();
         return;
@@ -224,13 +389,14 @@ export default function CameraControls() {
 
       if (consume2DNavigationNorthUpRequest()) {
         rotation2DAngleRef.current = 0;
+        rotationInertiaRef.current = 0;
         markCameraMovement();
       }
 
       const orthographicCamera = cameraRefs["orthographicCamera"] as THREE.OrthographicCamera | undefined;
       if (!orthographicCamera || !controls) return;
 
-      // 2D編雁E��は常に真上から北を画面上方向にして表示する
+      // 2D編集では常に真上から北を画面上方向にして表示する
       if (topDownHeightRef.current <= 0) {
         const perspectiveCamera = cameraRefs["perspectiveCamera"] as THREE.PerspectiveCamera | undefined;
         topDownHeightRef.current = Math.max(
@@ -239,7 +405,7 @@ export default function CameraControls() {
         );
       }
 
-      // 真上から�E視点を維持したまま、水平面冁E��回転できるようにする
+      // 真上からの視点を維持したまま、水平面内で回転できるようにする
       orthographicCamera.up.set(0, 0, -1).applyAxisAngle(
         new THREE.Vector3(0, 1, 0),
         rotation2DAngleRef.current,
@@ -292,11 +458,14 @@ export default function CameraControls() {
       zoomSpeed={5}
       minDistance={1}
       enableRotate={!is2DEditing}
+      enableDamping={false}
       zoomToCursor={is2DEditing}
       mouseButtons={controlsMouseButtons}
       touches={controlsTouches}
       screenSpacePanning={is2DEditing || !isPreviewMode}
       onChange={handleMapChange}
+      onStart={handleControlsStart}
+      onEnd={handleControlsEnd}
     />
   ) : (
     <OrbitControls
@@ -306,11 +475,14 @@ export default function CameraControls() {
       zoomSpeed={5}
       minDistance={1}
       enableRotate={!is2DEditing}
+      enableDamping={false}
       zoomToCursor={is2DEditing}
       mouseButtons={controlsMouseButtons}
       touches={controlsTouches}
       screenSpacePanning={is2DEditing || !isPreviewMode}
       onChange={handleOrbitChange}
+      onStart={handleControlsStart}
+      onEnd={handleControlsEnd}
     />
   )
 }

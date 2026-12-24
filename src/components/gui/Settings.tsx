@@ -53,6 +53,7 @@ export default function Settings() {
 
   const handleAdminLogout = () => {
     clientState.isAdmin = false;
+    send(socket, MessageCode.FROM_CLIENT_ADMIN_LOGOUT);
   };
 
   const handleListSaves = () => {

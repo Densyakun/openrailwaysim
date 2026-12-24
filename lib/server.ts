@@ -266,6 +266,7 @@ export async function setupServer(wss: WebSocketServer) {
   const authenticatedClients = new Map<WSWebSocket, boolean>();
   const adminAuthenticatedClients = new Set<WSWebSocket>();
   const clientUsernames = new Map<WSWebSocket, string>();
+  const loggedInClients = new Set<WSWebSocket>();
 
   function isAdmin(ws: WSWebSocket): boolean {
     if (!authenticatedClients.get(ws)) return false;
@@ -276,6 +277,26 @@ export async function setupServer(wss: WebSocketServer) {
   function isMcpClient(ws: WSWebSocket) {
     return (ws as unknown as { __mcp?: boolean }).__mcp === true;
   }
+
+  function getActorName(ws: WSWebSocket) {
+    if (isMcpClient(ws)) return "MCP";
+    return clientUsernames.get(ws as WSWebSocket) || "Anonymous";
+  }
+
+  function logServer(message: string) {
+    console.log(`[ORS] ${message}`);
+  }
+
+  const adminOperationMethods = new Set([
+    "loadSave",
+    "loadSaveUrl",
+    "save",
+    "setValue",
+    "deleteValue",
+    "runProcedure",
+    "setBuildingGenerationSettings",
+    "setProceduralGenerationConfig",
+  ]);
 
   function broadcastUserList() {
     const users = Array.from(wss.clients)
@@ -508,8 +529,15 @@ export async function setupServer(wss: WebSocketServer) {
     broadcastUserList();
 
     ws.on('close', () => {
+      const actorName = getActorName(ws as WSWebSocket);
+      const wasLoggedIn = loggedInClients.has(ws as WSWebSocket);
+      const wasAdmin = adminAuthenticatedClients.has(ws as WSWebSocket);
       authenticatedClients.delete(ws as WSWebSocket);
+      adminAuthenticatedClients.delete(ws as WSWebSocket);
       clientUsernames.delete(ws as WSWebSocket);
+      loggedInClients.delete(ws as WSWebSocket);
+      if (wasAdmin) logServer(`Admin logout: ${actorName}`);
+      if (wasLoggedIn && !isMcpClient(ws as WSWebSocket)) logServer(`Player logged out: ${actorName}`);
       broadcastUserList();
     });
   });
@@ -544,6 +572,7 @@ export async function setupServer(wss: WebSocketServer) {
           authenticatedClients.set(ws as WSWebSocket, success);
           send(ws, MessageCode.FROM_SERVER_AUTH_RESULT, success);
           if (success) broadcastUserList();
+          else logServer(`Player authentication failed`);
 
           messageEmitter.isInvalidMessage = false;
           break;
@@ -551,7 +580,17 @@ export async function setupServer(wss: WebSocketServer) {
         case MessageCode.FROM_CLIENT_SET_USERNAME: {
           if (!authenticatedClients.get(ws as WSWebSocket)) break;
           const username = (value as string).slice(0, 32);
+          const previousUsername = clientUsernames.get(ws as WSWebSocket);
           clientUsernames.set(ws as WSWebSocket, username);
+          if (!isMcpClient(ws as WSWebSocket)) {
+            const displayName = username || "Anonymous";
+            if (!loggedInClients.has(ws as WSWebSocket)) {
+              loggedInClients.add(ws as WSWebSocket);
+              logServer(`Player logged in: ${displayName}`);
+            } else if ((previousUsername || "Anonymous") !== displayName) {
+              logServer(`Player renamed: ${previousUsername || "Anonymous"} -> ${displayName}`);
+            }
+          }
           broadcastUserList();
 
           messageEmitter.isInvalidMessage = false;
@@ -563,12 +602,23 @@ export async function setupServer(wss: WebSocketServer) {
           const success = password === adminPassword;
           if (success) adminAuthenticatedClients.add(ws as WSWebSocket);
           send(ws, MessageCode.FROM_SERVER_ADMIN_AUTH_RESULT, success);
+          logServer(success
+            ? `Admin login: ${getActorName(ws as WSWebSocket)}`
+            : `Admin login failed: ${getActorName(ws as WSWebSocket)}`);
+
+          messageEmitter.isInvalidMessage = false;
+          break;
+        }
+        case MessageCode.FROM_CLIENT_ADMIN_LOGOUT: {
+          if (adminAuthenticatedClients.delete(ws as WSWebSocket))
+            logServer(`Admin logout: ${getActorName(ws as WSWebSocket)}`);
 
           messageEmitter.isInvalidMessage = false;
           break;
         }
         case MessageCode.FROM_CLIENT_SAVE: {
           if (!isAdmin(ws as WSWebSocket)) break;
+          const actorName = getActorName(ws as WSWebSocket);
           const saveValue = value as string | {
             name?: string;
             terrainCsgCache?: TerrainCsgCacheSaveData;
@@ -579,11 +629,14 @@ export async function setupServer(wss: WebSocketServer) {
           const saveName = payload?.name;
           if (!saveName) break;
           if (saveData(saveName, payload.terrainCsgCache)) {
+            logServer(`Admin save: ${actorName} saved "${saveName}"`);
             currentSaveName = saveName;
             currentSaveUrl = "";
             writeCurrentSave(currentSaveName);
             broadcastCurrentSave();
             broadcastCurrentSaveUrl();
+          } else {
+            logServer(`Admin save failed: ${actorName} "${saveName}"`);
           }
           send(ws, MessageCode.FROM_SERVER_SAVE_COMPLETED);
 
@@ -615,9 +668,14 @@ export async function setupServer(wss: WebSocketServer) {
           if (!isAdmin(ws as WSWebSocket)) break;
           const loadName = value as string;
           if (!loadName) break;
+          const actorName = getActorName(ws as WSWebSocket);
 
           void loadData(loadName).then(ok => {
-            if (!ok) return;
+            if (!ok) {
+              logServer(`Admin load save failed: ${actorName} "${loadName}"`);
+              return;
+            }
+            logServer(`Admin load save: ${actorName} loaded "${loadName}"`);
 
             currentSaveName = loadName;
             currentSaveUrl = "";
@@ -635,8 +693,10 @@ export async function setupServer(wss: WebSocketServer) {
           if (!isAdmin(ws as WSWebSocket)) break;
           const url = typeof value === "string" ? value.trim() : "";
           if (!url) break;
+          const actorName = getActorName(ws as WSWebSocket);
 
           void loadDataFromUrl(url).then(() => {
+            logServer(`Admin load save URL: ${actorName} loaded "${url}"`);
             currentSaveName = "";
             currentSaveUrl = url;
             writeCurrentSave("");
@@ -645,6 +705,7 @@ export async function setupServer(wss: WebSocketServer) {
             send(ws, MessageCode.FROM_SERVER_LOAD_SAVE_URL_RESULT, { ok: true, url });
             broadcastSerializableState();
           }).catch(error => {
+            logServer(`Admin load save URL failed: ${actorName} "${url}": ${error instanceof Error ? error.message : String(error)}`);
             send(ws, MessageCode.FROM_SERVER_LOAD_SAVE_URL_RESULT, {
               ok: false,
               url,
@@ -660,7 +721,11 @@ export async function setupServer(wss: WebSocketServer) {
           if (!isAdmin(ws as WSWebSocket)) break;
           const deleteName = value as string;
           if (!deleteName) break;
-          deleteSave(deleteName);
+          const actorName = getActorName(ws as WSWebSocket);
+          const deleted = deleteSave(deleteName);
+          logServer(deleted
+            ? `Admin delete save: ${actorName} deleted "${deleteName}"`
+            : `Admin delete save failed: ${actorName} "${deleteName}"`);
           if (deleteName === currentSaveName) {
             currentSaveName = "";
             currentSaveUrl = "";
@@ -708,6 +773,8 @@ export async function setupServer(wss: WebSocketServer) {
             send(ws, MessageCode.FROM_SERVER_SAVE_DATA_RESPONSE, [requestId, response]);
 
           void (async () => {
+          const actorName = getActorName(ws as WSWebSocket);
+          let adminOperation: string | null = adminOperationMethods.has(method) ? method : null;
           try {
             if (!authenticatedClients.get(ws as WSWebSocket))
               throw new Error('not authenticated');
@@ -739,6 +806,7 @@ export async function setupServer(wss: WebSocketServer) {
                 broadcastCurrentSaveUrl();
                 broadcastSerializableState();
                 result = { currentSave: currentSaveName, currentSaveUrl, summary: getSaveSummary() };
+                logServer(`Admin load save: ${actorName} loaded "${name}"`);
                 break;
               }
               case 'loadSaveUrl': {
@@ -756,6 +824,7 @@ export async function setupServer(wss: WebSocketServer) {
                 broadcastCurrentSaveUrl();
                 broadcastSerializableState();
                 result = { currentSave: currentSaveName, currentSaveUrl: url, summary: getSaveSummary() };
+                logServer(`Admin load save URL: ${actorName} loaded "${url}"`);
                 break;
               }
               case 'save': {
@@ -772,6 +841,7 @@ export async function setupServer(wss: WebSocketServer) {
                 broadcastCurrentSave();
                 broadcastCurrentSaveUrl();
                 result = { currentSave: currentSaveName, currentSaveUrl };
+                logServer(`Admin save: ${actorName} saved "${name}"`);
                 break;
               }
               case 'getValue': {
@@ -782,10 +852,12 @@ export async function setupServer(wss: WebSocketServer) {
               case 'setValue':
                 result = setSaveValue(params.path, params.value);
                 broadcastSerializableState();
+                logServer(`Admin set save value: ${actorName} ${JSON.stringify(params.path ?? [])}`);
                 break;
               case 'deleteValue':
                 result = removeSaveValue(params.path);
                 broadcastSerializableState();
+                logServer(`Admin delete save value: ${actorName} ${JSON.stringify(params.path ?? [])}`);
                 break;
               case 'listProcedures':
                 result = {
@@ -802,6 +874,7 @@ export async function setupServer(wss: WebSocketServer) {
                 const procedure = typeof params.procedure === 'string' ? params.procedure : '';
                 if (!procedure) throw new Error('procedure is required');
                 result = runProceduralJob(procedure, resolveProceduralOptions(procedure, params.options));
+                logServer(`Admin run procedure: ${actorName} "${procedure}"`);
                 break;
               }
               case 'getBuildingGenerationSettings':
@@ -819,6 +892,7 @@ export async function setupServer(wss: WebSocketServer) {
                 });
                 store.data.buildingGenerationSettings = nextSettings;
                 result = { buildingGenerationSettings: nextSettings };
+                logServer(`Admin update building generation settings: ${actorName}`);
                 break;
               }
               case 'getProceduralGenerationConfig':
@@ -833,14 +907,19 @@ export async function setupServer(wss: WebSocketServer) {
                 const nextConfig = normalizeProceduralGenerationConfig(rawConfig);
                 store.data.proceduralGeneration = nextConfig;
                 result = { proceduralGeneration: nextConfig };
+                logServer(`Admin update procedural generation config: ${actorName}`);
                 break;
               }
               default:
+                adminOperation = null;
                 throw new Error(`unknown method: ${method}`);
             }
 
             respond({ ok: true, result });
           } catch (e) {
+            if (adminOperation) {
+              logServer(`Admin operation failed: ${actorName} ${adminOperation}: ${e instanceof Error ? e.message : String(e)}`);
+            }
             respond({ ok: false, error: e instanceof Error ? e.message : String(e) });
           }
           })();
@@ -868,8 +947,10 @@ export async function setupServer(wss: WebSocketServer) {
           const request = value as { procedure?: unknown; options?: unknown } | undefined;
           const procedure = typeof request?.procedure === "string" ? request.procedure : "";
           if (!procedure) break;
+          const actorName = getActorName(ws as WSWebSocket);
 
           if (!isAdmin(ws as WSWebSocket)) {
+            logServer(`Admin procedure denied: ${actorName} "${procedure}"`);
             send(ws, MessageCode.FROM_SERVER_PROCEDURAL_JOB_STATE, {
               ...getCurrentProceduralJobState(),
               status: "failed",
@@ -882,7 +963,9 @@ export async function setupServer(wss: WebSocketServer) {
 
           try {
             runProceduralJob(procedure, resolveProceduralOptions(procedure, request?.options));
+            logServer(`Admin procedure: ${actorName} started "${procedure}"`);
           } catch (error) {
+            logServer(`Admin procedure failed: ${actorName} "${procedure}": ${error instanceof Error ? error.message : String(error)}`);
             send(ws, MessageCode.FROM_SERVER_PROCEDURAL_JOB_STATE, {
               ...getCurrentProceduralJobState(),
               status: "failed",

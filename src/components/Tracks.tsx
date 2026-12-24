@@ -548,6 +548,11 @@ export default function Tracks() {
   const cullInitializedRef = useRef(false);
   const cullNearTrackIdsRef = useRef<{ [trackId: string]: true }>({});
   const cullVisibleTrackIdsRef = useRef<{ [trackId: string]: true }>({});
+  const lastCullTrackSignatureRef = useRef('');
+  const trackCullSignature = useMemo(() => Object.entries(tracks).map(([trackId, rawTrack]) => {
+    const track = rawTrack as Track;
+    return `${trackId}:${track.position.x.toFixed(1)}:${track.position.z.toFixed(1)}:${track.length.toFixed(1)}:${track.radius.toFixed(1)}`;
+  }).join('|'), [tracks]);
   const {
     hoveredTracks,
     pointingOnTrack,
@@ -619,13 +624,16 @@ export default function Tracks() {
 
   // カメラから遠ぁE��道の3DモチE��を非表示にする
   useFrame(({ clock }) => {
-    if (clock.elapsedTime - lastDistanceCheck.current < 0.5) return;
-    lastDistanceCheck.current = clock.elapsedTime;
+    const tracksChanged = lastCullTrackSignatureRef.current !== trackCullSignature;
+    const checkByTime = clock.elapsedTime - lastDistanceCheck.current >= 0.5;
+    if (!tracksChanged && !checkByTime) return;
+    if (checkByTime) lastDistanceCheck.current = clock.elapsedTime;
 
     const focus = cameraControlsState.target;
     const previousPositions = lastCullPositions.current;
     if (
-      cullInitializedRef.current
+      !tracksChanged
+      && cullInitializedRef.current
       && previousPositions
       && Math.hypot(
         camera.position.x - previousPositions.camera.x,
@@ -636,6 +644,7 @@ export default function Tracks() {
         focus.z - previousPositions.target.z,
       ) < 10
     ) return;
+    lastCullTrackSignatureRef.current = trackCullSignature;
     lastCullPositions.current = {
       camera: new THREE.Vector3(camera.position.x, 0, camera.position.z),
       target: new THREE.Vector3(focus.x, 0, focus.z),

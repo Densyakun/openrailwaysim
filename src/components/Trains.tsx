@@ -12,6 +12,7 @@ import { formState } from './gui/TrainFormatEditPanel'
 import { tracksState } from '@/lib/client/tracks/store'
 import { camerasState } from './cameras-and-controls/Cameras'
 import { cameraControlsState } from './cameras-and-controls/CameraControls'
+import { requestCameraInertiaReset } from './cameras-and-controls/cameraInertia'
 import GLTFModel from './GLTFModel'
 import { measurePerformance } from '@/lib/client/performance'
 import { useStoreData } from "@/lib/client/useStoreData";
@@ -881,6 +882,7 @@ export function onFrame() {
             lastTargetBodyIndex = targetBodyIndex;
 
             // 1. まず現在の位置で慣性を無効化・中断（進行中の滑る動きをリセット）
+            requestCameraInertiaReset();
             const originalDamping = mainControls.enableDamping;
             mainControls.enableDamping = false;
             mainControls.update();

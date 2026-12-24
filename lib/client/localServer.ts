@@ -97,6 +97,8 @@ export function handleLocalServerMessage(
       case MessageCode.FROM_CLIENT_ADMIN_AUTH:
         send(socket, MessageCode.FROM_SERVER_ADMIN_AUTH_RESULT, true);
         break;
+      case MessageCode.FROM_CLIENT_ADMIN_LOGOUT:
+        break;
       case MessageCode.FROM_CLIENT_LIST_SAVES:
         send(socket, MessageCode.FROM_SERVER_SAVE_LIST, []);
         break;

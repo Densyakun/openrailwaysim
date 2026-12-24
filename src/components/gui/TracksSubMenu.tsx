@@ -9,7 +9,8 @@ import VisibilityIcon from '@mui/icons-material/Visibility';
 import VisibilityOffIcon from '@mui/icons-material/VisibilityOff';
 import { sceneVisibilityState } from '@/lib/client/sceneVisibility';
 import SaveIcon from '@mui/icons-material/Save';
-import { TrackModel, getPosition } from '@/lib/tracks';
+import { Track, TrackModel, TransitionCurve, getPosition } from '@/lib/tracks';
+import { useStoreData } from '@/lib/client/useStoreData';
 import { socket } from '../Client';
 import CurveEditMenu from './CurveEditMenu';
 import { getSelectedTracks } from "@/lib/client/tracks/index";
@@ -288,6 +289,59 @@ export default function TracksSubMenu() {
   </Paper>;
 }
 
+function formatRadius(radius: number) {
+  if (radius === 0) return "なし (直線)";
+  return `${Math.abs(radius).toFixed(2)} m (${radius > 0 ? "右" : "左"}カーブ)`;
+}
+
+function formatCurvatureRadius(curvature: number) {
+  if (Math.abs(curvature) < 1e-9) return "∞ (直線)";
+  return `${Math.abs(1 / curvature).toFixed(2)} m`;
+}
+
+function TrackInfoPanel({ trackId }: { trackId: string }) {
+  const tracks = useStoreData("tracks");
+  const rawTrack = tracks[trackId] as unknown as (Track & Partial<TransitionCurve>) | undefined;
+  if (!rawTrack) return null;
+
+  const isTransition = rawTrack.transitionCurves !== undefined && rawTrack.endPosition !== undefined;
+  const kind = isTransition
+    ? "緩和曲線"
+    : rawTrack.radius === 0
+      ? "直線"
+      : "円曲線";
+  const radiusLabel = isTransition
+    ? `始点 ${formatCurvatureRadius(rawTrack.beginCurvature ?? 0)} / 終点 ${formatCurvatureRadius(rawTrack.endCurvature ?? 0)}`
+    : formatRadius(rawTrack.radius);
+  const gradientEntries = Object.entries(rawTrack.gradients)
+    .sort(([a], [b]) => parseFloat(a) - parseFloat(b));
+
+  return <Paper variant="outlined" sx={{ p: 1, bgcolor: 'transparent' }}>
+    <Typography variant="subtitle2" gutterBottom>軌道情報</Typography>
+    <Stack spacing={0.25}>
+      <Typography variant="body2">種類: {kind}</Typography>
+      <Typography variant="body2">延長: {rawTrack.length.toFixed(2)} m</Typography>
+      <Typography variant="body2">半径: {radiusLabel}</Typography>
+      <Typography variant="body2">
+        カント: 始点 {rawTrack.beginCant.toFixed(4)} / 終点 {rawTrack.endCant.toFixed(4)}
+      </Typography>
+      <Typography variant="body2">
+        勾配: {gradientEntries.length
+          ? gradientEntries
+            .map(([position, gradient]) => `${parseFloat(position).toFixed(1)}m: ${gradient}‰`)
+            .join(" / ")
+          : "なし"}
+      </Typography>
+      <Typography variant="body2">
+        向き: {(rawTrack.rotationY * 180 / Math.PI).toFixed(2)}°
+      </Typography>
+      <Typography variant="body2" sx={{ wordBreak: 'break-all', fontFamily: 'monospace', fontSize: 11 }}>
+        ID: {trackId}
+      </Typography>
+    </Stack>
+  </Paper>;
+}
+
 function MainMenu() {
   const { selectedTrackIds } = useSnapshot(tracksState);
   const { showTrackTypes, showShortTracks, shortTrackThreshold } = useSnapshot(tracksSubMenuState);
@@ -304,6 +358,7 @@ function MainMenu() {
   return <Stack direction={'column'} spacing={1}>
     <CameraSwitch />
     <div>Selected: {selectedTrackIds.length}</div>
+    {selectedTrackIds.length === 1 && <TrackInfoPanel trackId={selectedTrackIds[0]} />}
     <Button variant='contained' startIcon={<DeselectIcon />} disabled={!selectedTrackIds.length} onClick={() => {
       tracksState.selectedTrackIds.splice(0, tracksState.selectedTrackIds.length);
     }}>
@@ -684,6 +739,7 @@ function TrackEditMenu() {
   const {
     beginCant,
     endCant,
+    editingTrackId,
   } = useSnapshot(tracksSubMenuState, { sync: true });
 
   return <Stack direction={'column'} spacing={1}>
@@ -796,6 +852,7 @@ function TrackEditMenu() {
       }}>
       Save
     </Button>
+    {editingTrackId && <TrackInfoPanel trackId={editingTrackId} />}
   </Stack>;
 }
 

@@ -132,9 +132,13 @@ export default function GUI() {
   const { showSaveSuccess, saveNotificationMessage } = useSnapshot(clientState);
   const hideTabBar = selectedTab === "trains" && !!activeTrainId;
 
-  // 編集モードの切り替えはFeature collectionsとTracksメニューでのみ使用し、それ以外は3D編集（Pers投影）に戻す
+  // 編集モードの切り替えはFeature collectionsとTracksとSwitchesメニューでのみ使用し、それ以外は3D編集（Pers投影）に戻す
   useEffect(() => {
-    if (selectedTab !== "featureCollections" && selectedTab !== "tracks")
+    if (
+      selectedTab !== "featureCollections"
+      && selectedTab !== "tracks"
+      && selectedTab !== "switches"
+    )
       camerasState.mainCameraKey = "perspectiveCamera";
   }, [selectedTab]);
 

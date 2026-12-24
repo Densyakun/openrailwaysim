@@ -40,6 +40,7 @@ export enum MessageCode {
   FROM_SERVER_TERRAIN_CSG_RESULT,
   FROM_CLIENT_PROCEDURAL_JOB_REQUEST,
   FROM_SERVER_PROCEDURAL_JOB_STATE,
+  FROM_CLIENT_ADMIN_LOGOUT,
 }
 
 // TODO 値に型パラメータを使えないため、直接MessageValueMapを参照する場合に、型推論が詳細に行われないのを修正する
@@ -99,6 +100,7 @@ export type MessageValueMap = {
     options?: GenerateSaveDataProcedureOptions;
   };
   [MessageCode.FROM_SERVER_PROCEDURAL_JOB_STATE]: ProceduralJobState;
+  [MessageCode.FROM_CLIENT_ADMIN_LOGOUT]: undefined;
 };
 
 // valueの子の型パラメータを使って型推論を行う場合のメッセージコードのオーバーロード

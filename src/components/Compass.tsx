@@ -13,7 +13,11 @@ export default function Compass() {
   const { selectedTab } = useSnapshot(guiState);
   const dialRef = useRef<HTMLDivElement>(null);
   const is2DEditing = mainCameraKey === "orthographicCamera"
-    && (selectedTab === "featureCollections" || selectedTab === "tracks");
+    && (
+      selectedTab === "featureCollections"
+      || selectedTab === "tracks"
+      || selectedTab === "switches"
+    );
 
   useEffect(() => {
     if (!is2DEditing) return;

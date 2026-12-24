@@ -8,6 +8,7 @@ import * as THREE from "three";
 import { deserialize, serialize, trackTypeId, trainFormatTypeId } from "../lib/game";
 import { getPosition } from "../lib/tracks";
 import { fetchHeightmap, getTerrainHeightAt, merc, terrainZoom } from "../lib/terrain";
+import { externalizeSaveAssets, makeIncludesRelativeToSaveFile } from "../lib/saveAssets";
 import type { SerializableTrack, Track, TrackModel } from "../lib/tracks";
 import type { OsmElement, OsmResponse } from "../lib/osm";
 import { defaultOverpassEndpointIds, fetchOsm } from "../lib/osm";
@@ -2098,11 +2099,11 @@ async function main() {
       );
     }
 
-    writeJson(
-      path.join(savesDirectory, `${outputSaveName || line.id}.json`),
-      saveData,
-      false,
-    );
+    const savePath = path.join(savesDirectory, `${outputSaveName || line.id}.json`);
+    const assetWrites = externalizeSaveAssets(saveData, savePath);
+    assetWrites.forEach(asset => writeJson(asset.filePath, asset.data, false));
+    makeIncludesRelativeToSaveFile(saveData, savePath);
+    writeJson(savePath, saveData, false);
     const curveCount = generatedAlignments.reduce((total, assembledLine) => total + assembledLine.alignment.curveCount, 0);
     console.log(`[${line.id}] 曲線 ${curveCount} 区間、軌道 ${Object.keys(tracks).length} 本`);
   }

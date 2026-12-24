@@ -74,6 +74,32 @@ describe("resolveSaveSource", () => {
     });
   });
 
+  it("merges terrain tiles from multiple files by tile coordinates", async () => {
+    const sources: Record<string, unknown> = {
+      "https://example.com/save.json": {
+        includes: [
+          "https://example.com/terrain/a.json",
+          "https://example.com/terrain/b.json",
+        ],
+      },
+      "https://example.com/terrain/a.json": {
+        terrains: { 10: { 100: [[1]], 101: [[2]] } },
+      },
+      "https://example.com/terrain/b.json": {
+        terrains: { 10: { 101: [[3]], 102: [[4]] } },
+      },
+    };
+
+    const resolved = await resolveSaveSource(
+      "https://example.com/save.json",
+      async source => sources[source],
+    );
+
+    expect(resolved.data.terrains).toEqual({
+      10: { 100: [[1]], 101: [[3]], 102: [[4]] },
+    });
+  });
+
   it("detects circular includes", async () => {
     const sources: Record<string, unknown> = {
       "https://example.com/a.json": { includes: ["https://example.com/b.json"] },
@@ -90,6 +116,36 @@ describe("resolveSaveSource", () => {
 describe("withoutSharedSaveData", () => {
   beforeEach(() => {
     clearSharedSaveSource();
+  });
+
+  it("detects edits to nested shared data after loading", () => {
+    const sharedTerrain = [[10]];
+    const sharedFeature = { type: "FeatureCollection" as const, features: [] };
+    const baseData = createSaveData({
+      terrains: { 1: { 2: sharedTerrain } },
+      featureCollections: { area: { value: sharedFeature } },
+    });
+    setSharedSaveSource(baseData, ["https://example.com/shared.json"]);
+    const current = createSaveData({
+      terrains: { 1: { 2: sharedTerrain } },
+      featureCollections: { area: { value: sharedFeature } },
+    });
+    current.terrains[1][2][0][0] = 20;
+    current.featureCollections.area = {
+      value: {
+        type: "FeatureCollection",
+        features: [{
+          type: "Feature",
+          properties: { name: "edited" },
+          geometry: { type: "Point", coordinates: [0, 0] },
+        }],
+      },
+    };
+
+    const result = withoutSharedSaveData(current);
+
+    expect(result.terrains[1]).toBeDefined();
+    expect(result.featureCollections.area).toBeDefined();
   });
 
   it("omits entries that are identical to the shared data", () => {

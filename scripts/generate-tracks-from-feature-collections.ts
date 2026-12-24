@@ -7,6 +7,7 @@ import { fetchHeightmap, merc, terrainZoom } from '../lib/terrain';
 import type { HeightmapType } from '../lib/terrain';
 import { getPosition } from '../lib/tracks';
 import type { SerializableTrack } from '../lib/tracks';
+import { fetchSaveSourceJson, isHttpUrl, resolveSaveSource } from '../lib/saveSource';
 
 type TerrainMap = {
   [tileY: string]: {
@@ -27,12 +28,13 @@ type SaveData = {
   constructionZones?: unknown;
   tunnels?: unknown;
   terrainCsgCache?: unknown;
+  includes?: string[];
 };
 
 const savePath = path.resolve(process.argv[2] ?? '../openrailwaysim-saves/yamanote.json');
 const terrainCacheDirectory = path.resolve('scripts/.terrain-cache');
-const save = JSON.parse(fs.readFileSync(savePath, 'utf8')) as SaveData;
-const originCoordinate = save.originCoordinate;
+let save: SaveData;
+let originCoordinate: [number, number];
 
 function hasHeightData(heightmap: unknown): heightmap is HeightmapType {
   return Array.isArray(heightmap)
@@ -105,7 +107,98 @@ async function importMissingTerrainTiles(
   return { total: tiles.size, missing: missing.length, loaded, failed };
 }
 
+function sanitizeFileName(value: string) {
+  const sanitized = value.replace(/[\\/:*?"<>|]/g, '_');
+  return sanitized.slice(0, 120) || 'data';
+}
+
+function toIncludePath(targetPath: string, baseDirectory: string) {
+  const relative = path.relative(baseDirectory, targetPath).split(path.sep).join('/');
+  if (!relative) return targetPath;
+  return relative.startsWith('.') ? relative : `./${relative}`;
+}
+
+function resolveLocalReference(reference: string, base: string) {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(reference)) return reference;
+  if (isHttpUrl(base))
+    return new URL(reference, base).toString();
+  return path.resolve(path.dirname(base), reference);
+}
+
+async function loadResolvedSave() {
+  const resolved = await resolveSaveSource(
+    savePath,
+    async source => {
+      if (isHttpUrl(source)) return fetchSaveSourceJson(source);
+      return JSON.parse(await fs.promises.readFile(source, 'utf8'));
+    },
+    { resolveReference: resolveLocalReference },
+  );
+  return resolved.data as SaveData;
+}
+
+function writeExternalSaveAssets(saveData: SaveData) {
+  const saveDirectory = path.dirname(savePath);
+  const saveStem = path.basename(savePath, '.json');
+  const terrainPath = path.join(saveDirectory, 'terrains', `${saveStem}.json`);
+  const featureCollectionDirectory = path.join(
+    saveDirectory,
+    'featureCollections',
+    saveStem,
+  );
+  fs.mkdirSync(path.dirname(terrainPath), { recursive: true });
+  fs.mkdirSync(featureCollectionDirectory, { recursive: true });
+
+  const terrainData = saveData.terrains ?? {};
+  fs.writeFileSync(terrainPath, JSON.stringify({ terrains: terrainData }), 'utf8');
+  const generatedPaths = new Set([path.resolve(terrainPath)]);
+  const newIncludes = [toIncludePath(terrainPath, saveDirectory)];
+
+  Object.keys(saveData.featureCollections)
+    .sort()
+    .forEach(collectionId => {
+      const filePath = path.join(
+        featureCollectionDirectory,
+        `${sanitizeFileName(collectionId)}.json`,
+      );
+      fs.writeFileSync(
+        filePath,
+        JSON.stringify({
+          featureCollections: {
+            [collectionId]: saveData.featureCollections[collectionId],
+          },
+        }),
+        'utf8',
+      );
+      generatedPaths.add(path.resolve(filePath));
+      newIncludes.push(toIncludePath(filePath, saveDirectory));
+    });
+
+  const preservedIncludes: string[] = [];
+  (saveData.includes ?? []).forEach(include => {
+    if (isHttpUrl(include)) {
+      preservedIncludes.push(include);
+      return;
+    }
+    if (!path.isAbsolute(include)) {
+      const normalized = toIncludePath(path.resolve(saveDirectory, include), saveDirectory);
+      if (!generatedPaths.has(path.resolve(saveDirectory, include)))
+        preservedIncludes.push(normalized);
+      return;
+    }
+    if (!generatedPaths.has(path.resolve(include)))
+      preservedIncludes.push(toIncludePath(include, saveDirectory));
+  });
+
+  saveData.includes = [...new Set([...preservedIncludes, ...newIncludes])];
+  delete (saveData as unknown as Record<string, unknown>).terrains;
+  delete (saveData as unknown as Record<string, unknown>).featureCollections;
+  return terrainPath;
+}
+
 async function main() {
+  save = await loadResolvedSave();
+  originCoordinate = save.originCoordinate;
   const planarResult = generateTracksFromFeatureCollections(save.featureCollections, {
     originCoordinate,
   });
@@ -134,8 +227,16 @@ async function main() {
   save.tunnels = {};
   delete save.terrainCsgCache;
 
+  const featureCollectionCount = Object.keys(save.featureCollections).length;
+  writeExternalSaveAssets(save);
   fs.writeFileSync(savePath, JSON.stringify(save));
   console.log(`save: ${savePath}`);
+  console.log(`external terrain: terrains/${path.basename(savePath, '.json')}.json`);
+  console.log(
+    `external featureCollections: featureCollections/${path.basename(savePath, '.json')}/`
+    + ` (${featureCollectionCount} files)`,
+  );
+  console.log(`includes: ${save.includes?.length ?? 0}`);
   console.log(`features: ${result.featureCount}, chains: ${result.chainCount}, closed: ${result.closedChainCount}`);
   console.log(`tracks: ${result.trackIds.length}, switches: ${result.switchCount}`);
   result.gaugeBoundaries.forEach(boundary => {

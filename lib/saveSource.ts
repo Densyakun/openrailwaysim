@@ -123,6 +123,16 @@ function mergeSaveData<T extends SaveDataWithIncludes>(base: T, override: T): T 
         entries.set(entry.key, entry);
       }
       result[key] = { version: 1, entries: Array.from(entries.values()) };
+    } else if (key === "terrains" && isPlainObject(baseValue) && isPlainObject(overrideValue)) {
+      const mergedTerrains: Record<string, unknown> = { ...baseValue };
+      Object.keys(overrideValue).forEach(tileY => {
+        const baseRow = baseValue[tileY];
+        const overrideRow = overrideValue[tileY];
+        mergedTerrains[tileY] = isPlainObject(baseRow) && isPlainObject(overrideRow)
+          ? { ...baseRow, ...overrideRow }
+          : overrideRow;
+      });
+      result[key] = mergedTerrains;
     } else if (isPlainObject(baseValue) && isPlainObject(overrideValue))
       result[key] = { ...baseValue, ...overrideValue };
     else
@@ -215,9 +225,17 @@ let sharedSaveSource: SharedSaveSource | undefined;
  * 現在読み込んでいるセーブデータが参照している共通データを記録する。
  * 保存時に共通データを重複して書き出さないために使う。
  */
+function cloneSharedSaveData<T>(value: T): T {
+  if (typeof structuredClone === "function") return structuredClone(value);
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
 export function setSharedSaveSource(baseData: SaveDataWithIncludes, includes: string[]) {
   sharedSaveSource = includes.length
-    ? { baseData, includes: [...includes] }
+    ? {
+      baseData: cloneSharedSaveData(baseData),
+      includes: [...includes],
+    }
     : undefined;
 }
 

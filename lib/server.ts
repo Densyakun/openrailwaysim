@@ -11,6 +11,7 @@ import { assignSchedulesToTrains } from "./diagram";
 import { MessageCode, send } from "./ws";
 import { relocateTrainsForTimeChange } from "./diagram";
 import { getSaveData, normalizeSaveData, ORSAppSaveDataType, storeSaveData } from "./save";
+import { externalizeSaveAssets, makeIncludesRelativeToSaveFile } from "./saveAssets";
 import { getSaveSummary, getSaveValue, removeSaveValue, setSaveValue } from "./saveAccess";
 import {
   clearSharedSaveSource, fetchSaveSourceJson, isHttpUrl, resolveSaveSource, setSharedSaveSource,
@@ -163,20 +164,6 @@ async function loadDataFromUrl(url: string): Promise<void> {
   }
 }
 
-function makeIncludesRelativeToSaveFile(saveData: ORSAppSaveDataType, filePath: string) {
-  if (!saveData.includes) return;
-
-  const directory = path.dirname(filePath);
-  saveData.includes = saveData.includes.map(include => {
-    if (isHttpUrl(include) || !path.isAbsolute(include)) return include;
-
-    const relative = path.relative(directory, include).split(path.sep).join("/");
-    if (!relative) return include;
-
-    return relative.startsWith(".") ? relative : `./${relative}`;
-  });
-}
-
 function saveData(name: string, terrainCsgCache?: TerrainCsgCacheSaveData): boolean {
   ensureSavesDir();
   const filePath = saveFilePath(name);
@@ -185,6 +172,11 @@ function saveData(name: string, terrainCsgCache?: TerrainCsgCacheSaveData): bool
     const newSaveData = getSaveData({ excludeShared: true });
     if (!newSaveData.terrainCsgCache?.entries.length && terrainCsgCache)
       newSaveData.terrainCsgCache = terrainCsgCache;
+    const assetWrites = externalizeSaveAssets(newSaveData, filePath);
+    assetWrites.forEach(asset => {
+      mkdirSync(path.dirname(asset.filePath), { recursive: true });
+      writeFileSync(asset.filePath, JSON.stringify(asset.data), "utf8");
+    });
     makeIncludesRelativeToSaveFile(newSaveData, filePath);
     writeFileSync(filePath, JSON.stringify(newSaveData), "utf8");
     console.log(`Data saved to ${filePath}`);

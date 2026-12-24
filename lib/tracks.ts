@@ -239,9 +239,8 @@ export function getPosition(track: TrackShape, length: number, overrideGradients
       return cV((track as TransitionCurve).endPosition).applyEuler(rotation).add(cV(position))
         .add(new THREE.Vector3(0, getHeight(length, gradientsToUse)));
     }
-    const i = Math.max(0, Math.min((track as TransitionCurve).transitionCurves.length - 1, Math.ceil(length * (track as TransitionCurve).transitionCurves.length / curveLength)));
+    const i = Math.max(0, Math.min((track as TransitionCurve).transitionCurves.length - 1, Math.floor(length * (track as TransitionCurve).transitionCurves.length / curveLength)));
     const transition = (track as TransitionCurve).transitionCurves[i];
-    // TODO 位置が間違っている！（カクカクする）
     return getPosition(
       {
         position: cV(transition.position).multiply(new THREE.Vector3(1, 1, (track as TransitionCurve).curveDirection ? 1 : -1)),
@@ -279,7 +278,7 @@ export function getRotation(track: Track, length: number) {
   const cant = getCant(track, length);
 
   if ((track as TransitionCurve).endPosition !== undefined) {
-    const i = Math.max(0, Math.min((track as TransitionCurve).transitionCurves.length - 1, Math.ceil(length * (track as TransitionCurve).transitionCurves.length / curveLength)));
+    const i = Math.max(0, Math.min((track as TransitionCurve).transitionCurves.length - 1, Math.floor(length * (track as TransitionCurve).transitionCurves.length / curveLength)));
     const transition = (track as TransitionCurve).transitionCurves[i];
     return new THREE.Euler(
       Math.atan(getGradient(length, gradients) / 1000),

@@ -36,6 +36,7 @@ type SourceFeature = {
   partIndex: number;
   coordinates: Position[];
   properties: Record<string, unknown>;
+  synthetic?: boolean;
 };
 
 type TJunctionSplit = {
@@ -95,6 +96,7 @@ function deduplicateCoordinates(coordinates: Position[]) {
 
 function createNodeStore() {
   const nodes: Position[] = [];
+  const candidates: Position[][] = [];
   const cells = new Map<string, number[]>();
 
   const getCellKey = (longitude: number, latitude: number) =>
@@ -108,14 +110,17 @@ function createNodeStore() {
         const bucket = cells.get(`${x}:${y}`);
         if (!bucket) continue;
         for (const nodeIndex of bucket) {
-          if (coordinateDistanceMeters(nodes[nodeIndex], coordinate) <= nodeToleranceMeters)
+          if (coordinateDistanceMeters(nodes[nodeIndex], coordinate) <= nodeToleranceMeters) {
+            candidates[nodeIndex].push(coordinate);
             return nodeIndex;
+          }
         }
       }
     }
 
     const nodeIndex = nodes.length;
     nodes.push(coordinate);
+    candidates.push([coordinate]);
     const key = getCellKey(coordinate[0], coordinate[1]);
     const bucket = cells.get(key);
     if (bucket) bucket.push(nodeIndex);
@@ -123,7 +128,26 @@ function createNodeStore() {
     return nodeIndex;
   };
 
-  return { getNodeIndex, nodes };
+  const finalize = () => {
+    candidates.forEach((list, nodeIndex) => {
+      if (list.length < 2) return;
+      let best = list[0];
+      let bestDistance = Infinity;
+      list.forEach(candidate => {
+        let distance = 0;
+        list.forEach(other => {
+          distance += coordinateDistanceMeters(candidate, other);
+        });
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          best = candidate;
+        }
+      });
+      nodes[nodeIndex] = best;
+    });
+  };
+
+  return { getNodeIndex, finalize, nodes };
 }
 
 function isRailLineFeature(collectionId: string, feature: Feature) {
@@ -192,6 +216,12 @@ function findTJunctionSplits(features: SourceFeature[]) {
   });
 
   const splits = new Map<number, TJunctionSplit[]>();
+  const snaps = new Map<string, {
+    featureIndex: number;
+    endpointIndex: number;
+    coordinate: Position;
+    distance: number;
+  }>();
 
   const addSplit = (featureIndex: number, split: TJunctionSplit) => {
     const list = splits.get(featureIndex);
@@ -233,7 +263,8 @@ function findTJunctionSplits(features: SourceFeature[]) {
             if (t < 0 || 1 < t) continue;
             const projectedX = ax + dx * t;
             const projectedZ = az + dz * t;
-            if (Math.hypot(projectedX, projectedZ) > tJunctionToleranceMeters) continue;
+            const distance = Math.hypot(projectedX, projectedZ);
+            if (distance > tJunctionToleranceMeters) continue;
 
             const coordinate: Position = [
               a[0] + (b[0] - a[0]) * t,
@@ -244,21 +275,50 @@ function findTJunctionSplits(features: SourceFeature[]) {
               t,
               coordinate,
             });
+
+            if (1e-4 < t && t < 1 - 1e-4) {
+              const snapKey = `${featureIndex}:${endpointIndex}`;
+              const previous = snaps.get(snapKey);
+              if (!previous || distance < previous.distance) {
+                snaps.set(snapKey, {
+                  featureIndex,
+                  endpointIndex,
+                  coordinate,
+                  distance,
+                });
+              }
+            }
           }
         }
       }
     });
   });
 
-  return splits;
+  return { splits, snaps };
 }
 
 function splitFeaturesAtSplits(features: SourceFeature[]) {
-  const splitsByFeature = findTJunctionSplits(features);
-  if (!splitsByFeature.size) return features;
+  const firstPass = findTJunctionSplits(features);
+  if (!firstPass.splits.size && !firstPass.snaps.size) return features;
+
+  const snappedFeatures = firstPass.snaps.size
+    ? features.map((feature, featureIndex) => {
+      const startSnap = firstPass.snaps.get(`${featureIndex}:0`);
+      const endSnap = firstPass.snaps.get(`${featureIndex}:${feature.coordinates.length - 1}`);
+      if (!startSnap && !endSnap) return feature;
+      const coordinates = [...feature.coordinates];
+      if (startSnap) coordinates[0] = startSnap.coordinate;
+      if (endSnap) coordinates[coordinates.length - 1] = endSnap.coordinate;
+      return { ...feature, coordinates };
+    })
+    : features;
+  const splitsByFeature = firstPass.snaps.size
+    ? findTJunctionSplits(snappedFeatures).splits
+    : firstPass.splits;
+  if (!splitsByFeature.size) return snappedFeatures;
 
   const result: SourceFeature[] = [];
-  features.forEach((feature, featureIndex) => {
+  snappedFeatures.forEach((feature, featureIndex) => {
     const rawSplits = splitsByFeature.get(featureIndex);
     if (!rawSplits?.length) {
       result.push(feature);
@@ -416,10 +476,55 @@ function resolveFeatureGauges(
     edge.gauge = resolved[edgeIndex]
       ?? (candidatesForEdge.length ? chooseGaugeCandidate(candidatesForEdge) : defaultGaugeMm);
   });
+
+  const featureGauges = new Map<string, Map<number, number>>();
+  edges.forEach(edge => {
+    const feature = edge.feature;
+    const key = `${feature.collectionId}\0${feature.featureIndex}`;
+    const counts = featureGauges.get(key) ?? new Map<number, number>();
+    counts.set(edge.gauge, (counts.get(edge.gauge) ?? 0) + 1);
+    featureGauges.set(key, counts);
+  });
+  featureGauges.forEach((counts, key) => {
+    if (counts.size <= 1) return;
+    let bestGauge = 0;
+    let bestCount = -1;
+    counts.forEach((count, gauge) => {
+      if (bestCount < count || (count === bestCount && gauge < bestGauge)) {
+        bestCount = count;
+        bestGauge = gauge;
+      }
+    });
+    edges.forEach(edge => {
+      const feature = edge.feature;
+      if (`${feature.collectionId}\0${feature.featureIndex}` === key)
+        edge.gauge = bestGauge;
+    });
+  });
+}
+
+function getEdgeOutwardVectorAtNode(edge: SourceEdge, side: 'start' | 'end') {
+  const coordinates = edge.feature.coordinates;
+  const startIndex = side === 'start' ? 0 : coordinates.length - 1;
+  const step = side === 'start' ? 1 : -1;
+  const base = coordinates[startIndex];
+  const kx = 111320 * Math.cos(base[1] * Math.PI / 180);
+  const kz = 110540;
+  for (
+    let index = startIndex + step;
+    0 <= index && index < coordinates.length;
+    index += step
+  ) {
+    const x = (coordinates[index][0] - base[0]) * kx;
+    const z = -(coordinates[index][1] - base[1]) * kz;
+    const length = Math.hypot(x, z);
+    if (0.05 < length) return { x: x / length, z: z / length };
+  }
+  return undefined;
 }
 
 function buildSourceChains(features: SourceFeature[], defaultGaugeMm: number) {
-  const { getNodeIndex, nodes } = createNodeStore();
+  const { getNodeIndex, finalize: finalizeNodes, nodes } = createNodeStore();
   const edges: SourceEdge[] = [];
   const chains: SourceChain[] = [];
   const adjacency = new Map<number, NodeRef[]>();
@@ -451,6 +556,8 @@ function buildSourceChains(features: SourceFeature[], defaultGaugeMm: number) {
     else adjacency.set(endNode, [{ edgeIndex, side: 'end' }]);
   });
 
+  finalizeNodes();
+
   resolveFeatureGauges(edges, nodeFeatures, defaultGaugeMm);
 
   const used = new Set<number>();
@@ -479,6 +586,20 @@ function buildSourceChains(features: SourceFeature[], defaultGaugeMm: number) {
     );
     if (!continuation || edges[continuation.edgeIndex].gauge !== edges[currentEdgeIndex].gauge)
       return undefined;
+
+    const currentOutward = getEdgeOutwardVectorAtNode(
+      edges[currentEdgeIndex],
+      currentSide,
+    );
+    const continuationOutward = getEdgeOutwardVectorAtNode(
+      edges[continuation.edgeIndex],
+      continuation.side,
+    );
+    if (currentOutward && continuationOutward
+      && 0 <= currentOutward.x * continuationOutward.x
+        + currentOutward.z * continuationOutward.z)
+      return undefined;
+
     return continuation;
   };
 
@@ -598,12 +719,36 @@ function buildChainCoordinates(chain: SourceChain, edges: SourceEdge[], nodes: P
       coordinates.push(...oriented.slice(startIndex));
     }
   });
-  return coordinates;
+
+  if (coordinates.length <= 2) return coordinates;
+  let firstKept = 0;
+  while (
+    firstKept + 1 < coordinates.length - 1
+    && coordinateDistanceMeters(coordinates[0], coordinates[firstKept + 1]) < 2
+  ) firstKept++;
+  let lastKept = coordinates.length - 1;
+  while (
+    0 < lastKept - 1
+    && coordinateDistanceMeters(coordinates[lastKept - 1], coordinates[coordinates.length - 1]) < 2
+  ) lastKept--;
+
+  if (firstKept === 0 && lastKept === coordinates.length - 1) return coordinates;
+  const result: Position[] = [coordinates[0]];
+  for (let index = firstKept + 1; index < lastKept; index++)
+    result.push(coordinates[index]);
+  result.push(coordinates[coordinates.length - 1]);
+  return result;
 }
 
 type LocalVector = { x: number; z: number };
 
 const standardSwitchNumbers = [2, 2.5, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 24, 30];
+const maxAlignmentCurveRadius = 2500;
+const doubleSlipStationRadiusMeters = 700;
+const doubleSlipStationRules = [
+  { name: '品川', operatorTokens: ['京浜急行', 'Keikyu'] },
+  { name: '上野', operatorTokens: ['東日本旅客鉄道', 'East Japan Railway', 'JR東日本'] },
+];
 
 function createLocalProjection(originCoordinate: Position) {
   const kx = 111320 * Math.cos(originCoordinate[1] * Math.PI / 180);
@@ -693,7 +838,10 @@ function blendChainEndpoint(
       - desiredOutward.z * (baseX - p0.x);
     if (1e-6 < Math.abs(crossValue)) {
       const solved = Math.sqrt(2 * Math.abs(crossValue) / (3 * startCurvature));
-      startHandleLength = Math.max(blendLength * 0.05, Math.min(blendLength * 0.9, solved));
+      startHandleLength = Math.max(
+        blendLength * 0.05,
+        Math.min(blendLength * 0.5, solved),
+      );
     }
   }
   const p1 = {
@@ -730,43 +878,852 @@ function blendChainEndpoint(
   return reversed ? blended.reverse() : blended;
 }
 
-function smoothBranchJunctions(
+type BranchReference = {
+  chainIndex: number;
+  side: 'start' | 'end';
+  outwardPath: Position[];
+  gaugeMm: number;
+  wayId: string;
+  length: number;
+  outward: LocalVector;
+  synthetic: boolean;
+};
+
+type BranchNodeClassification = {
+  references: BranchReference[];
+  throughPairs: [number, number][];
+  branches: number[];
+};
+
+type TurnoutPlan = {
+  nodeIndex: number;
+  classification: BranchNodeClassification;
+  backwardIndex: number;
+  forwardIndex: number;
+  branchIndex: number;
+  toe: Position;
+  mainAfterPrefix: Position[];
+  arcPositions: Position[];
+  mainTrimDistance: number;
+  branchKeepDistance: number;
+};
+
+type OutwardModification = {
+  prefix: Position[];
+  keepAfterDistance: number;
+};
+
+type ChainModification = {
+  start?: OutwardModification;
+  end?: OutwardModification;
+};
+
+function dotLocal(first: LocalVector, second: LocalVector) {
+  return first.x * second.x + first.z * second.z;
+}
+
+function crossLocal(first: LocalVector, second: LocalVector) {
+  return first.x * second.z - first.z * second.x;
+}
+
+function getReferenceEdge(
+  chain: SourceChain,
+  side: 'start' | 'end',
+  edges: SourceEdge[],
+) {
+  const orientedEdge = side === 'start' ? chain.edges[0] : chain.edges[chain.edges.length - 1];
+  return edges[orientedEdge.edgeIndex];
+}
+
+function buildBranchReferences(
   chains: SourceChain[],
   edges: SourceEdge[],
   chainCoordinates: Position[][],
-  branchNodes: Map<number, ChainEndpoint[]>,
+  endpoints: ChainEndpoint[],
+  node: Position,
   originCoordinate: Position,
-  defaultGaugeMm: number,
 ) {
   const { toLocal } = createLocalProjection(originCoordinate);
+  const nodeLocal = toLocal(node);
+  const references: BranchReference[] = [];
 
-  branchNodes.forEach(endpoints => {
-    const references = endpoints
-      .map(endpoint => {
-        const coordinates = chainCoordinates[endpoint.chainIndex];
-        if (!coordinates || coordinates.length < 2) return undefined;
-        const reversed = endpoint.side === 'end';
-        const path = reversed ? [...coordinates].reverse() : coordinates;
-        const node = toLocal(path[0]);
-        const sample = getPointAlongPath(path, 5, toLocal);
-        const direction = normalizeLocal({ x: sample.local.x - node.x, z: sample.local.z - node.z });
-        return {
-          chainIndex: endpoint.chainIndex,
-          side: endpoint.side,
-          outward: direction,
+  endpoints.forEach(endpoint => {
+    const coordinates = chainCoordinates[endpoint.chainIndex];
+    if (!coordinates || coordinates.length < 2) return;
+    const outwardPath = endpoint.side === 'end' ? [...coordinates].reverse() : [...coordinates];
+    let length = 0;
+    let previous = toLocal(outwardPath[0]);
+    for (let index = 1; index < outwardPath.length; index++) {
+      const current = toLocal(outwardPath[index]);
+      length += Math.hypot(current.x - previous.x, current.z - previous.z);
+      previous = current;
+    }
+    if (length < 0.05) return;
+
+    const sample = getPointAlongPath(outwardPath, Math.min(5, length * 0.5), toLocal);
+    const outward = normalizeLocal({
+      x: sample.local.x - nodeLocal.x,
+      z: sample.local.z - nodeLocal.z,
+    });
+    if (Math.hypot(outward.x, outward.z) < 1e-6) return;
+
+    const edge = getReferenceEdge(chains[endpoint.chainIndex], endpoint.side, edges);
+    const rawWayId = edge.feature.properties['@id'];
+    references.push({
+      chainIndex: endpoint.chainIndex,
+      side: endpoint.side,
+      outwardPath,
+      gaugeMm: edge.gauge,
+      wayId: typeof rawWayId === 'string' ? rawWayId : '',
+      length,
+      outward,
+      synthetic: Boolean(edge.feature.synthetic),
+    });
+  });
+
+  return references;
+}
+
+function classifyBranchNode(references: BranchReference[]): BranchNodeClassification {
+  const candidates: { a: number; b: number; score: number }[] = [];
+  for (let first = 0; first < references.length; first++) {
+    for (let second = first + 1; second < references.length; second++) {
+      if (references[first].gaugeMm !== references[second].gaugeMm) continue;
+      const dot = dotLocal(references[first].outward, references[second].outward);
+      const sameWay = references[first].wayId !== ''
+        && references[first].wayId === references[second].wayId;
+      if (!sameWay && -0.9 < dot) continue;
+      if (sameWay && 0 <= dot) continue;
+      candidates.push({
+        a: first,
+        b: second,
+        score: (sameWay ? 100 : 0) - dot,
+      });
+    }
+  }
+  candidates.sort((first, second) => second.score - first.score);
+
+  const used = new Set<number>();
+  const throughPairs: [number, number][] = [];
+  candidates.forEach(candidate => {
+    if (used.has(candidate.a) || used.has(candidate.b)) return;
+    throughPairs.push([candidate.a, candidate.b]);
+    used.add(candidate.a);
+    used.add(candidate.b);
+  });
+
+  const branches = references
+    .map((_, index) => index)
+    .filter(index => !used.has(index));
+  return { references, throughPairs, branches };
+}
+
+function sampleTurnoutCurve(
+  toe: LocalVector,
+  startDirection: LocalVector,
+  target: LocalVector,
+  endDirection: LocalVector,
+) {
+  const chordLength = Math.hypot(target.x - toe.x, target.z - toe.z);
+  if (chordLength < 1e-6) return [toe, target];
+
+  const deflection = Math.abs(Math.atan2(
+    crossLocal(startDirection, endDirection),
+    dotLocal(startDirection, endDirection),
+  ));
+  const circularHandle = 1e-4 < deflection
+    ? chordLength * (2 / 3) * Math.tan(deflection / 4) / Math.sin(deflection / 2)
+    : chordLength / 3;
+  const handle = Math.max(
+    chordLength * 0.05,
+    Math.min(chordLength * 0.45, circularHandle),
+  );
+  const controlStart = {
+    x: toe.x + startDirection.x * handle,
+    z: toe.z + startDirection.z * handle,
+  };
+  const controlEnd = {
+    x: target.x - endDirection.x * handle,
+    z: target.z - endDirection.z * handle,
+  };
+  const steps = Math.min(64, Math.max(2, Math.ceil(chordLength * 1.1 / 2)));
+  const points: LocalVector[] = [];
+  for (let step = 0; step <= steps; step++) {
+    const t = step / steps;
+    const inverse = 1 - t;
+    points.push({
+      x: inverse ** 3 * toe.x
+        + 3 * inverse ** 2 * t * controlStart.x
+        + 3 * inverse * t ** 2 * controlEnd.x
+        + t ** 3 * target.x,
+      z: inverse ** 3 * toe.z
+        + 3 * inverse ** 2 * t * controlStart.z
+        + 3 * inverse * t ** 2 * controlEnd.z
+        + t ** 3 * target.z,
+    });
+  }
+  return points;
+}
+
+function sliceOutwardPathUntilDistance(
+  outwardPath: Position[],
+  distance: number,
+  originCoordinate: Position,
+) {
+  const { toLocal, toCoordinate } = createLocalProjection(originCoordinate);
+  const result: Position[] = [outwardPath[0]];
+  if (distance <= 0) return result;
+  const localPoints = outwardPath.map(toLocal);
+  let accumulated = 0;
+  for (let index = 1; index < outwardPath.length; index++) {
+    const start = localPoints[index - 1];
+    const end = localPoints[index];
+    const segmentLength = Math.hypot(end.x - start.x, end.z - start.z);
+    if (segmentLength < 1e-9) continue;
+    if (accumulated + segmentLength < distance) {
+      pushIfFar(result, outwardPath[index]);
+      accumulated += segmentLength;
+      continue;
+    }
+    const t = Math.max(0, Math.min(1, (distance - accumulated) / segmentLength));
+    pushIfFar(result, toCoordinate({
+      x: start.x + (end.x - start.x) * t,
+      z: start.z + (end.z - start.z) * t,
+    }));
+    break;
+  }
+  return result;
+}
+
+function createTurnoutPlan(
+  nodeIndex: number,
+  node: Position,
+  classification: BranchNodeClassification,
+  originCoordinate: Position,
+): TurnoutPlan | undefined {
+  if (classification.throughPairs.length !== 1 || classification.branches.length !== 1)
+    return undefined;
+
+  const { references } = classification;
+  const [firstThrough, secondThrough] = classification.throughPairs[0];
+  const branchIndex = classification.branches[0];
+  const branch = references[branchIndex];
+  const firstDot = dotLocal(references[firstThrough].outward, branch.outward);
+  const secondDot = dotLocal(references[secondThrough].outward, branch.outward);
+  const forwardIndex = secondDot <= firstDot ? firstThrough : secondThrough;
+  const backwardIndex = forwardIndex === firstThrough ? secondThrough : firstThrough;
+  const forward = references[forwardIndex];
+  const backward = references[backwardIndex];
+
+  const mainDirection = normalizeLocal({
+    x: forward.outward.x - backward.outward.x,
+    z: forward.outward.z - backward.outward.z,
+  });
+  if (Math.hypot(mainDirection.x, mainDirection.z) < 1e-6) return undefined;
+
+  const { toLocal, toCoordinate } = createLocalProjection(originCoordinate);
+  const origin = toLocal(node);
+  const gaugeMeters = branch.gaugeMm / 1000;
+  const branchLocal = branch.outwardPath.map(toLocal);
+  let qLocal: LocalVector | undefined;
+  let branchKeepDistance = 0;
+  let accumulated = 0;
+  let previous = branchLocal[0];
+  let previousPerpendicular = crossLocal(mainDirection, {
+    x: previous.x - origin.x,
+    z: previous.z - origin.z,
+  });
+  let side = 0;
+
+  for (let index = 1; index < branchLocal.length; index++) {
+    const current = branchLocal[index];
+    const segmentLength = Math.hypot(current.x - previous.x, current.z - previous.z);
+    if (segmentLength < 1e-9) continue;
+    const perpendicular = crossLocal(mainDirection, {
+      x: current.x - origin.x,
+      z: current.z - origin.z,
+    });
+    if (side === 0 && 0.01 < Math.abs(perpendicular)) side = Math.sign(perpendicular);
+    if (side !== 0 && 0.01 < Math.abs(perpendicular) && Math.sign(perpendicular) !== side)
+      return undefined;
+
+    if (Math.abs(previousPerpendicular) < gaugeMeters
+      && gaugeMeters <= Math.abs(perpendicular)) {
+      const denominator = Math.abs(perpendicular) - Math.abs(previousPerpendicular);
+      const t = denominator > 1e-9
+        ? (gaugeMeters - Math.abs(previousPerpendicular)) / denominator
+        : 0;
+      qLocal = {
+        x: previous.x + (current.x - previous.x) * t,
+        z: previous.z + (current.z - previous.z) * t,
+      };
+      branchKeepDistance = accumulated + segmentLength * t;
+      break;
+    }
+
+    accumulated += segmentLength;
+    previous = current;
+    previousPerpendicular = perpendicular;
+  }
+
+  if (!qLocal) return undefined;
+
+  const vector = { x: qLocal.x - origin.x, z: qLocal.z - origin.z };
+  const tangentDistance = Math.hypot(vector.x, vector.z);
+  if (tangentDistance < 0.5) return undefined;
+
+  const signedDeflection = Math.atan2(
+    crossLocal(mainDirection, vector),
+    dotLocal(mainDirection, vector),
+  );
+  const deflection = Math.abs(signedDeflection);
+  if (deflection < 0.5 * Math.PI / 180) return undefined;
+
+  const switchNumber = 1 / Math.tan(deflection);
+  if (switchNumber < standardSwitchNumbers[0]
+    || standardSwitchNumbers[standardSwitchNumbers.length - 1] < switchNumber)
+    return undefined;
+
+  if (backward.length < tangentDistance + 0.5) return undefined;
+  if (branch.length < branchKeepDistance + 0.5) return undefined;
+
+  const radius = tangentDistance / Math.tan(deflection / 2);
+  if (!Number.isFinite(radius) || radius <= 1 || maxAlignmentCurveRadius < radius)
+    return undefined;
+
+  const backwardSlice = sliceOutwardPathUntilDistance(
+    backward.outwardPath,
+    tangentDistance,
+    originCoordinate,
+  );
+  const toe = backwardSlice[backwardSlice.length - 1];
+  const backwardSample = getPointAlongPath(backward.outwardPath, tangentDistance, toLocal);
+  const startDirection = normalizeLocal({
+    x: -backwardSample.direction.x,
+    z: -backwardSample.direction.z,
+  });
+  const branchSample = getPointAlongPath(branch.outwardPath, branchKeepDistance, toLocal);
+  const endDirection = normalizeLocal(branchSample.direction);
+  const branchSlice = sliceOutwardPathUntilDistance(
+    branch.outwardPath,
+    branchKeepDistance,
+    originCoordinate,
+  );
+  const target = branchSlice[branchSlice.length - 1];
+  const arcPositions = sampleTurnoutCurve(
+    toLocal(toe),
+    startDirection,
+    toLocal(target),
+    endDirection,
+  ).map(toCoordinate);
+  arcPositions[0] = toe;
+  arcPositions[arcPositions.length - 1] = target;
+
+  return {
+    nodeIndex,
+    classification,
+    backwardIndex,
+    forwardIndex,
+    branchIndex,
+    toe,
+    mainAfterPrefix: [...backwardSlice].reverse(),
+    arcPositions,
+    mainTrimDistance: tangentDistance,
+    branchKeepDistance,
+  };
+}
+
+type DoubleSlipAnchor = {
+  x: number;
+  z: number;
+  operatorTokens: string[];
+};
+
+function collectDoubleSlipAnchors(
+  featureCollections: FeatureCollectionsMap,
+  originCoordinate: Position,
+) {
+  const { toLocal } = createLocalProjection(originCoordinate);
+  const anchors: DoubleSlipAnchor[] = [];
+  Object.values(featureCollections).forEach(featureCollectionEntry => {
+    const featureCollection = featureCollectionEntry?.value;
+    if (!featureCollection?.features) return;
+    featureCollection.features.forEach(feature => {
+      const geometry = feature.geometry;
+      if (!geometry || geometry.type !== 'Point') return;
+      const properties = feature.properties ?? {};
+      if (properties.railway !== 'station' && properties.public_transport !== 'station')
+        return;
+      const point = geometry.coordinates;
+      const name = String(properties.name ?? '');
+      const operatorText = [
+        properties.operator,
+        properties['operator:en'],
+        properties.network,
+      ].filter(value => typeof value === 'string').join(' ');
+      doubleSlipStationRules.forEach(rule => {
+        if (rule.name !== name) return;
+        if (!rule.operatorTokens.some(token => operatorText.includes(token))) return;
+        const local = toLocal(point);
+        anchors.push({ x: local.x, z: local.z, operatorTokens: rule.operatorTokens });
+      });
+    });
+  });
+  return anchors;
+}
+
+function createDoubleSlipFeatures(
+  chains: SourceChain[],
+  edges: SourceEdge[],
+  chainCoordinates: Position[][],
+  originCoordinate: Position,
+  anchors: DoubleSlipAnchor[],
+) {
+  if (!anchors.length) return [];
+  const { toLocal, toCoordinate } = createLocalProjection(originCoordinate);
+  const result: SourceFeature[] = [];
+  let syntheticIndex = 0;
+
+  const getPropertiesText = (properties: Record<string, unknown>) => [
+    properties.name,
+    properties.operator,
+    properties['operator:en'],
+    properties.network,
+  ].filter(value => typeof value === 'string').join(' ');
+
+  type ChainInfo = {
+    coordinates: Position[];
+    local: LocalVector[];
+    gaugeMm: number;
+    operatorTexts: string[];
+  };
+
+  const chainInfos: (ChainInfo | undefined)[] = chains.map((chain, chainIndex) => {
+    const coordinates = chainCoordinates[chainIndex];
+    if (!coordinates || coordinates.length < 2) return undefined;
+    const gaugeMm = edges[chain.edges[0].edgeIndex].gauge;
+    return {
+      coordinates,
+      local: coordinates.map(toLocal),
+      gaugeMm,
+      operatorTexts: chain.edges.map(orientedEdge =>
+        getPropertiesText(edges[orientedEdge.edgeIndex].feature.properties)
+      ),
+    };
+  });
+
+  const getChainAnchorMatch = (info: ChainInfo, anchor: DoubleSlipAnchor) => {
+    let matched = false;
+    let foreign = false;
+    info.operatorTexts.forEach(text => {
+      if (!text) return;
+      if (anchor.operatorTokens.some(token => text.includes(token))) matched = true;
+      else foreign = true;
+    });
+    return { matched, allowed: !foreign };
+  };
+
+  type LocalSegment = {
+    chainIndex: number;
+    segmentIndex: number;
+    a: LocalVector;
+    b: LocalVector;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  };
+  const cellSize = 30;
+  const segmentsByCell = new Map<string, LocalSegment[]>();
+  const segments: LocalSegment[] = [];
+
+  chainInfos.forEach((info, chainIndex) => {
+    if (!info) return;
+    const local = info.local;
+    for (let segmentIndex = 0; segmentIndex < local.length - 1; segmentIndex++) {
+      const a = local[segmentIndex];
+      const b = local[segmentIndex + 1];
+      if (Math.hypot(b.x - a.x, b.z - a.z) < 0.05) continue;
+      const minX = Math.min(a.x, b.x);
+      const maxX = Math.max(a.x, b.x);
+      const minZ = Math.min(a.z, b.z);
+      const maxZ = Math.max(a.z, b.z);
+      const nearAnchor = anchors.some(anchor => {
+        const dx = Math.max(minX - anchor.x, 0, anchor.x - maxX);
+        const dz = Math.max(minZ - anchor.z, 0, anchor.z - maxZ);
+        return Math.hypot(dx, dz) <= doubleSlipStationRadiusMeters;
+      });
+      if (!nearAnchor) continue;
+      const segment: LocalSegment = {
+        chainIndex,
+        segmentIndex,
+        a,
+        b,
+        minX,
+        maxX,
+        minZ,
+        maxZ,
+      };
+      segments.push(segment);
+      const minCellX = Math.floor(minX / cellSize);
+      const maxCellX = Math.floor(maxX / cellSize);
+      const minCellZ = Math.floor(minZ / cellSize);
+      const maxCellZ = Math.floor(maxZ / cellSize);
+      for (let x = minCellX; x <= maxCellX; x++) {
+        for (let z = minCellZ; z <= maxCellZ; z++) {
+          const key = `${x}:${z}`;
+          const bucket = segmentsByCell.get(key);
+          if (bucket) bucket.push(segment);
+          else segmentsByCell.set(key, [segment]);
+        }
+      }
+    }
+  });
+
+  type DoubleSlipArm = {
+    path: Position[];
+    length: number;
+    outward: LocalVector;
+  };
+  type IntersectionCandidate = {
+    firstChainIndex: number;
+    secondChainIndex: number;
+    point: LocalVector;
+    coordinate: Position;
+    firstSegmentIndex: number;
+    firstT: number;
+    secondSegmentIndex: number;
+    secondT: number;
+  };
+
+  const buildArms = (
+    info: ChainInfo,
+    segmentIndex: number,
+    t: number,
+    point: LocalVector,
+    coordinate: Position,
+  ): DoubleSlipArm[] => {
+    const coordinates = info.coordinates;
+    let forwardStart: number;
+    let backwardStart: number;
+    if (t <= 1e-6) {
+      forwardStart = segmentIndex + 1;
+      backwardStart = segmentIndex - 1;
+    } else if (1 - 1e-6 <= t) {
+      forwardStart = segmentIndex + 2;
+      backwardStart = segmentIndex;
+    } else {
+      forwardStart = segmentIndex + 1;
+      backwardStart = segmentIndex;
+    }
+
+    const forwardPath: Position[] = [coordinate];
+    for (let index = forwardStart; index < coordinates.length; index++)
+      pushIfFar(forwardPath, coordinates[index]);
+    const backwardPath: Position[] = [coordinate];
+    for (let index = backwardStart; 0 <= index; index--)
+      pushIfFar(backwardPath, coordinates[index]);
+
+    const createArm = (path: Position[]): DoubleSlipArm | undefined => {
+      let length = 0;
+      for (let index = 1; index < path.length; index++)
+        length += coordinateDistanceMeters(path[index - 1], path[index]);
+      if (length < 0.5) return undefined;
+      const sample = getPointAlongPath(path, Math.min(5, length * 0.5), toLocal);
+      const outward = normalizeLocal({
+        x: sample.local.x - point.x,
+        z: sample.local.z - point.z,
+      });
+      return { path, length, outward };
+    };
+
+    return [createArm(forwardPath), createArm(backwardPath)]
+      .filter((arm): arm is DoubleSlipArm => arm !== undefined);
+  };
+
+  const intersections: IntersectionCandidate[] = [];
+  const checkedSegmentPairs = new Set<string>();
+  const intersectionsByChainPair = new Map<string, IntersectionCandidate[]>();
+
+  segmentsByCell.forEach(bucket => {
+    if (bucket.length < 2 || 400 < bucket.length) return;
+    for (let firstIndex = 0; firstIndex < bucket.length; firstIndex++) {
+      for (let secondIndex = firstIndex + 1; secondIndex < bucket.length; secondIndex++) {
+        let first = bucket[firstIndex];
+        let second = bucket[secondIndex];
+        if (first.chainIndex === second.chainIndex) continue;
+        if (first.chainIndex > second.chainIndex) {
+          const swap = first;
+          first = second;
+          second = swap;
+        }
+        const segmentKey = `${first.chainIndex}:${first.segmentIndex}|${second.chainIndex}:${second.segmentIndex}`;
+        if (checkedSegmentPairs.has(segmentKey)) continue;
+        checkedSegmentPairs.add(segmentKey);
+
+        const firstInfo = chainInfos[first.chainIndex];
+        const secondInfo = chainInfos[second.chainIndex];
+        if (!firstInfo || !secondInfo || firstInfo.gaugeMm !== secondInfo.gaugeMm)
+          continue;
+
+        const rx = first.b.x - first.a.x;
+        const rz = first.b.z - first.a.z;
+        const sx = second.b.x - second.a.x;
+        const sz = second.b.z - second.a.z;
+        const denominator = rx * sz - rz * sx;
+        if (Math.abs(denominator) < 1e-9) continue;
+        const qx = second.a.x - first.a.x;
+        const qz = second.a.z - first.a.z;
+        const t = (qx * sz - qz * sx) / denominator;
+        const u = (qx * rz - qz * rx) / denominator;
+        const epsilon = 1e-6;
+        if (t < -epsilon || 1 + epsilon < t || u < -epsilon || 1 + epsilon < u)
+          continue;
+        const clampedT = Math.max(0, Math.min(1, t));
+        const clampedU = Math.max(0, Math.min(1, u));
+        const point = {
+          x: first.a.x + rx * clampedT,
+          z: first.a.z + rz * clampedT,
         };
-      })
-      .filter((reference): reference is NonNullable<typeof reference> => reference !== undefined);
+        const nearAnchor = anchors.some(anchor =>
+          Math.hypot(point.x - anchor.x, point.z - anchor.z) <= doubleSlipStationRadiusMeters
+        );
+        if (!nearAnchor) continue;
 
-    if (references.length < 2) return;
+        const pairKey = `${first.chainIndex}:${second.chainIndex}`;
+        const pairList = intersectionsByChainPair.get(pairKey) ?? [];
+        const duplicate = pairList.some(existing =>
+          Math.hypot(existing.point.x - point.x, existing.point.z - point.z) < 0.5
+        );
+        if (duplicate) continue;
+        const candidate: IntersectionCandidate = {
+          firstChainIndex: first.chainIndex,
+          secondChainIndex: second.chainIndex,
+          point,
+          coordinate: toCoordinate(point),
+          firstSegmentIndex: first.segmentIndex,
+          firstT: clampedT,
+          secondSegmentIndex: second.segmentIndex,
+          secondT: clampedU,
+        };
+        pairList.push(candidate);
+        intersectionsByChainPair.set(pairKey, pairList);
+        intersections.push(candidate);
+      }
+    }
+  });
 
-    let pivotIndex = 0;
-    let throughIndex = 1;
+  const hasAlternativeRoute = (
+    firstChainIndex: number,
+    secondChainIndex: number,
+    firstArm: DoubleSlipArm,
+    secondArm: DoubleSlipArm,
+  ) => {
+    const firstEnd = firstArm.path[firstArm.path.length - 1];
+    const secondEnd = secondArm.path[secondArm.path.length - 1];
+    const tolerance = 2;
+    return chainInfos.some((info, chainIndex) => {
+      if (!info || chainIndex === firstChainIndex || chainIndex === secondChainIndex)
+        return false;
+      const start = info.coordinates[0];
+      const end = info.coordinates[info.coordinates.length - 1];
+      const startToFirst = coordinateDistanceMeters(start, firstEnd);
+      const endToSecond = coordinateDistanceMeters(end, secondEnd);
+      if (startToFirst <= tolerance && endToSecond <= tolerance) return true;
+      const startToSecond = coordinateDistanceMeters(start, secondEnd);
+      const endToFirst = coordinateDistanceMeters(end, firstEnd);
+      return startToSecond <= tolerance && endToFirst <= tolerance;
+    });
+  };
+
+  intersections.forEach(intersection => {
+    const firstInfo = chainInfos[intersection.firstChainIndex];
+    const secondInfo = chainInfos[intersection.secondChainIndex];
+    if (!firstInfo || !secondInfo) return;
+
+    const anchorAllowed = anchors.some(anchor => {
+      if (Math.hypot(intersection.point.x - anchor.x, intersection.point.z - anchor.z)
+        > doubleSlipStationRadiusMeters)
+        return false;
+      const firstMatch = getChainAnchorMatch(firstInfo, anchor);
+      const secondMatch = getChainAnchorMatch(secondInfo, anchor);
+      return firstMatch.allowed && secondMatch.allowed
+        && (firstMatch.matched || secondMatch.matched);
+    });
+    if (!anchorAllowed) return;
+
+    const firstArms = buildArms(
+      firstInfo,
+      intersection.firstSegmentIndex,
+      intersection.firstT,
+      intersection.point,
+      intersection.coordinate,
+    );
+    const secondArms = buildArms(
+      secondInfo,
+      intersection.secondSegmentIndex,
+      intersection.secondT,
+      intersection.point,
+      intersection.coordinate,
+    );
+    if (firstArms.length !== 2 || secondArms.length !== 2) return;
+
+    const crossPairs: [DoubleSlipArm, DoubleSlipArm][] = [];
+    firstArms.forEach(firstArm => {
+      secondArms.forEach(secondArm => {
+        if (dotLocal(firstArm.outward, secondArm.outward) < -0.5)
+          crossPairs.push([firstArm, secondArm]);
+      });
+    });
+    if (crossPairs.length !== 2) return;
+
+    const curves: Position[][] = [];
+    for (const [backwardArm, forwardArm] of crossPairs) {
+      if (hasAlternativeRoute(
+        intersection.firstChainIndex,
+        intersection.secondChainIndex,
+        backwardArm,
+        forwardArm,
+      ))
+        continue;
+      const mainDirection = {
+        x: -backwardArm.outward.x,
+        z: -backwardArm.outward.z,
+      };
+      const dot = Math.max(-1, Math.min(1, dotLocal(mainDirection, forwardArm.outward)));
+      const angle = Math.acos(dot);
+      if (angle < 0.5 * Math.PI / 180) return;
+      const switchNumber = 1 / Math.tan(angle);
+      if (switchNumber < standardSwitchNumbers[0] || 60 < switchNumber) return;
+      const tangentDistance = (firstInfo.gaugeMm / 1000) / Math.sin(angle);
+      const radius = tangentDistance / Math.tan(angle / 2);
+      if (!Number.isFinite(radius) || radius < 30 || maxAlignmentCurveRadius < radius)
+        return;
+      if (backwardArm.length + 0.05 < tangentDistance
+        || forwardArm.length + 0.05 < tangentDistance)
+        return;
+
+      const backwardSlice = sliceOutwardPathUntilDistance(
+        backwardArm.path,
+        tangentDistance,
+        originCoordinate,
+      );
+      const toe = backwardSlice[backwardSlice.length - 1];
+      const forwardSlice = sliceOutwardPathUntilDistance(
+        forwardArm.path,
+        tangentDistance,
+        originCoordinate,
+      );
+      const target = forwardSlice[forwardSlice.length - 1];
+      const backwardSample = getPointAlongPath(
+        backwardArm.path,
+        tangentDistance,
+        toLocal,
+      );
+      const forwardSample = getPointAlongPath(
+        forwardArm.path,
+        tangentDistance,
+        toLocal,
+      );
+      const startDirection = normalizeLocal({
+        x: -backwardSample.direction.x,
+        z: -backwardSample.direction.z,
+      });
+      const endDirection = normalizeLocal(forwardSample.direction);
+      const curve = sampleTurnoutCurve(
+        toLocal(toe),
+        startDirection,
+        toLocal(target),
+        endDirection,
+      ).map(toCoordinate);
+      curve[0] = toe;
+      curve[curve.length - 1] = target;
+      curves.push(curve);
+    }
+
+    curves.forEach(coordinates => {
+      result.push({
+        collectionId: 'synthetic-slip',
+        featureIndex: syntheticIndex++,
+        partIndex: 0,
+        coordinates,
+        properties: { railway: 'rail', gauge: String(firstInfo.gaugeMm) },
+        synthetic: true,
+      });
+    });
+  });
+
+  return result;
+}
+function pushIfFar(list: Position[], point: Position) {
+  const previous = list[list.length - 1];
+  if (!previous || 0.01 < coordinateDistanceMeters(previous, point))
+    list.push(point);
+}
+
+function applyOutwardModification(
+  outwardPath: Position[],
+  modification: OutwardModification,
+  originCoordinate: Position,
+) {
+  const { toLocal } = createLocalProjection(originCoordinate);
+  const result = [...modification.prefix];
+  if (modification.keepAfterDistance <= 0) {
+    outwardPath.forEach(point => pushIfFar(result, point));
+    return result;
+  }
+
+  const localPoints = outwardPath.map(toLocal);
+  let accumulated = 0;
+  for (let index = 1; index < outwardPath.length; index++) {
+    const start = localPoints[index - 1];
+    const end = localPoints[index];
+    const segmentLength = Math.hypot(end.x - start.x, end.z - start.z);
+    if (segmentLength < 1e-9) continue;
+    if (accumulated + segmentLength < modification.keepAfterDistance) {
+      accumulated += segmentLength;
+      continue;
+    }
+
+    const t = Math.max(0, Math.min(1,
+      (modification.keepAfterDistance - accumulated) / segmentLength,
+    ));
+    const interpolated: Position = t <= 1e-6
+      ? outwardPath[index - 1]
+      : 1 - 1e-6 <= t
+        ? outwardPath[index]
+        : [
+          outwardPath[index - 1][0] + (outwardPath[index][0] - outwardPath[index - 1][0]) * t,
+          outwardPath[index - 1][1] + (outwardPath[index][1] - outwardPath[index - 1][1]) * t,
+        ];
+    pushIfFar(result, interpolated);
+    for (let next = index; next < outwardPath.length; next++)
+      pushIfFar(result, outwardPath[next]);
+    return result;
+  }
+
+  return result;
+}
+
+function smoothBranchNodeFallback(
+  classification: BranchNodeClassification,
+  chainCoordinates: Position[][],
+  originCoordinate: Position,
+  defaultGaugeMm: number,
+  skipChains?: Set<number>,
+) {
+  const { references } = classification;
+  if (references.length < 2) return;
+
+  let pivotIndex = 0;
+  let throughIndex = 1;
+  if (classification.throughPairs.length === 1) {
+    [pivotIndex, throughIndex] = classification.throughPairs[0];
+  } else {
     let minimumDot = Infinity;
     for (let first = 0; first < references.length; first++) {
       for (let second = first + 1; second < references.length; second++) {
-        const dot = references[first].outward.x * references[second].outward.x
-          + references[first].outward.z * references[second].outward.z;
+        const dot = dotLocal(references[first].outward, references[second].outward);
         if (dot < minimumDot) {
           minimumDot = dot;
           pivotIndex = first;
@@ -774,58 +1731,203 @@ function smoothBranchJunctions(
         }
       }
     }
+  }
 
-    const axis = normalizeLocal({
-      x: references[throughIndex].outward.x - references[pivotIndex].outward.x,
-      z: references[throughIndex].outward.z - references[pivotIndex].outward.z,
-    });
-    if (Math.hypot(axis.x, axis.z) < 1e-6) return;
+  const axis = normalizeLocal({
+    x: references[throughIndex].outward.x - references[pivotIndex].outward.x,
+    z: references[throughIndex].outward.z - references[pivotIndex].outward.z,
+  });
+  if (Math.hypot(axis.x, axis.z) < 1e-6) return;
 
-    references.forEach((reference, index) => {
-      const isThrough = index === pivotIndex || index === throughIndex;
-      if (isThrough) {
-        const dot = reference.outward.x * axis.x + reference.outward.z * axis.z;
-        const desiredOutward = dot >= 0 ? axis : { x: -axis.x, z: -axis.z };
-        chainCoordinates[reference.chainIndex] = blendChainEndpoint(
-          chainCoordinates[reference.chainIndex],
-          reference.side,
-          desiredOutward,
-          25,
-          originCoordinate,
-        );
-        return;
-      }
-
-      const axisDot = reference.outward.x * axis.x + reference.outward.z * axis.z;
-      const referenceDirection = axisDot >= 0 ? axis : { x: -axis.x, z: -axis.z };
-      const dot = Math.max(-1, Math.min(1,
-        referenceDirection.x * reference.outward.x + referenceDirection.z * reference.outward.z,
-      ));
-      const angle = Math.acos(dot);
-      let switchNumber = standardSwitchNumbers[0];
-      let minimumAngleDifference = Infinity;
-      standardSwitchNumbers.forEach(candidate => {
-        const candidateAngle = Math.atan(1 / candidate);
-        const difference = Math.abs(candidateAngle - angle);
-        if (difference < minimumAngleDifference) {
-          minimumAngleDifference = difference;
-          switchNumber = candidate;
-        }
-      });
-      const switchAngle = Math.atan(1 / switchNumber);
-      const firstEdge = edges[chains[reference.chainIndex].edges[0].edgeIndex];
-      const gaugeMm = firstEdge.gauge || defaultGaugeMm;
-      const radius = 2 * (gaugeMm / 1000) * switchNumber * switchNumber;
-      const leadLength = Math.min(80, Math.max(12, radius * switchAngle));
+  references.forEach((reference, index) => {
+    if (skipChains?.has(reference.chainIndex)) return;
+    const isThrough = index === pivotIndex || index === throughIndex;
+    if (isThrough) {
+      const dot = dotLocal(reference.outward, axis);
+      const desiredOutward = dot >= 0 ? axis : { x: -axis.x, z: -axis.z };
       chainCoordinates[reference.chainIndex] = blendChainEndpoint(
         chainCoordinates[reference.chainIndex],
         reference.side,
-        referenceDirection,
-        leadLength,
+        desiredOutward,
+        25,
         originCoordinate,
-        1 / radius,
+      );
+      return;
+    }
+
+    const axisDot = dotLocal(reference.outward, axis);
+    const referenceDirection = axisDot >= 0 ? axis : { x: -axis.x, z: -axis.z };
+    const dot = Math.max(-1, Math.min(1, dotLocal(referenceDirection, reference.outward)));
+    const angle = Math.acos(dot);
+    let switchNumber = standardSwitchNumbers[0];
+    let minimumAngleDifference = Infinity;
+    standardSwitchNumbers.forEach(candidate => {
+      const candidateAngle = Math.atan(1 / candidate);
+      const difference = Math.abs(candidateAngle - angle);
+      if (difference < minimumAngleDifference) {
+        minimumAngleDifference = difference;
+        switchNumber = candidate;
+      }
+    });
+    const switchAngle = Math.atan(1 / switchNumber);
+    const gaugeMm = reference.gaugeMm || defaultGaugeMm;
+    const radius = 2 * (gaugeMm / 1000) * switchNumber * switchNumber;
+    const leadLength = Math.min(80, Math.max(12, radius * switchAngle));
+    chainCoordinates[reference.chainIndex] = blendChainEndpoint(
+      chainCoordinates[reference.chainIndex],
+      reference.side,
+      referenceDirection,
+      leadLength,
+      originCoordinate,
+      1 / radius,
+    );
+  });
+}
+
+function smoothBranchJunctions(
+  chains: SourceChain[],
+  edges: SourceEdge[],
+  chainCoordinates: Position[][],
+  branchNodes: Map<number, ChainEndpoint[]>,
+  nodes: Position[],
+  originCoordinate: Position,
+  defaultGaugeMm: number,
+) {
+  const chainLengths = chainCoordinates.map(coordinates => {
+    let length = 0;
+    for (let index = 1; index < coordinates.length; index++)
+      length += coordinateDistanceMeters(coordinates[index - 1], coordinates[index]);
+    return length;
+  });
+  const classifications = new Map<number, BranchNodeClassification>();
+  const plans: TurnoutPlan[] = [];
+
+  branchNodes.forEach((endpoints, nodeIndex) => {
+    const references = buildBranchReferences(
+      chains,
+      edges,
+      chainCoordinates,
+      endpoints,
+      nodes[nodeIndex],
+      originCoordinate,
+    );
+    if (references.length < 2) return;
+    if (references.some(reference => reference.synthetic)) return;
+    const classification = classifyBranchNode(references);
+    classifications.set(nodeIndex, classification);
+    const plan = createTurnoutPlan(nodeIndex, nodes[nodeIndex], classification, originCoordinate);
+    if (plan) plans.push(plan);
+  });
+
+  const modifications = new Map<number, ChainModification>();
+  const consumed = new Map<number, number>();
+  const appliedNodes = new Set<number>();
+
+  plans.forEach(plan => {
+    const { references } = plan.classification;
+    const backward = references[plan.backwardIndex];
+    const forward = references[plan.forwardIndex];
+    const branch = references[plan.branchIndex];
+    const planModifications: {
+      chainIndex: number;
+      side: 'start' | 'end';
+      modification: OutwardModification;
+    }[] = [
+      {
+        chainIndex: backward.chainIndex,
+        side: backward.side,
+        modification: { prefix: [plan.toe], keepAfterDistance: plan.mainTrimDistance },
+      },
+      {
+        chainIndex: forward.chainIndex,
+        side: forward.side,
+        modification: { prefix: plan.mainAfterPrefix, keepAfterDistance: 0 },
+      },
+      {
+        chainIndex: branch.chainIndex,
+        side: branch.side,
+        modification: { prefix: plan.arcPositions, keepAfterDistance: plan.branchKeepDistance },
+      },
+    ];
+
+    const additions = new Map<number, number>();
+    let valid = true;
+    planModifications.forEach(modification => {
+      const existing = modifications.get(modification.chainIndex);
+      if (existing?.[modification.side]) valid = false;
+      if (modification.modification.keepAfterDistance <= 0) return;
+      additions.set(
+        modification.chainIndex,
+        (additions.get(modification.chainIndex) ?? 0)
+          + modification.modification.keepAfterDistance,
       );
     });
+    additions.forEach((amount, chainIndex) => {
+      if (chainLengths[chainIndex] - 0.5 < (consumed.get(chainIndex) ?? 0) + amount)
+        valid = false;
+    });
+    if (!valid) return;
+
+    additions.forEach((amount, chainIndex) => {
+      consumed.set(chainIndex, (consumed.get(chainIndex) ?? 0) + amount);
+    });
+    planModifications.forEach(modification => {
+      const entry = modifications.get(modification.chainIndex) ?? {};
+      entry[modification.side] = modification.modification;
+      modifications.set(modification.chainIndex, entry);
+    });
+    appliedNodes.add(plan.nodeIndex);
+  });
+
+  if (modifications.size) {
+    const originalCoordinates = chainCoordinates.map(coordinates => coordinates);
+    const nextCoordinates = [...chainCoordinates];
+    modifications.forEach((modification, chainIndex) => {
+      const original = originalCoordinates[chainIndex];
+      if (modification.start && modification.end) {
+        const withStart = applyOutwardModification(
+          original,
+          modification.start,
+          originCoordinate,
+        );
+        const withEnd = applyOutwardModification(
+          [...withStart].reverse(),
+          modification.end,
+          originCoordinate,
+        );
+        nextCoordinates[chainIndex] = withEnd.reverse();
+      } else if (modification.start) {
+        nextCoordinates[chainIndex] = applyOutwardModification(
+          original,
+          modification.start,
+          originCoordinate,
+        );
+      } else if (modification.end) {
+        const outward = [...original].reverse();
+        nextCoordinates[chainIndex] = applyOutwardModification(
+          outward,
+          modification.end,
+          originCoordinate,
+        ).reverse();
+      }
+    });
+    nextCoordinates.forEach((coordinates, index) => {
+      chainCoordinates[index] = coordinates;
+    });
+  }
+
+  branchNodes.forEach((_, nodeIndex) => {
+    if (appliedNodes.has(nodeIndex)) return;
+    const classification = classifications.get(nodeIndex);
+    if (!classification) return;
+    if (2 <= classification.throughPairs.length) return;
+    smoothBranchNodeFallback(
+      classification,
+      chainCoordinates,
+      originCoordinate,
+      defaultGaugeMm,
+      new Set(modifications.keys()),
+    );
   });
 }
 
@@ -905,17 +2007,32 @@ export function generateTracksFromFeatureCollections(
   const featureCollectionIds = options.featureCollectionIds
     ?? Object.keys(featureCollections);
   const extractedFeatures = extractSourceFeatures(featureCollections, featureCollectionIds);
-  const features = splitFeaturesAtSplits(extractedFeatures);
   const defaultGaugeMm = options.defaultGaugeMm ?? 1067;
-  const { edges, chains, branchNodes, nodes, gaugeBoundaries } = buildSourceChains(features, defaultGaugeMm);
+  let features = splitFeaturesAtSplits(extractedFeatures);
+  let sourceGraph = buildSourceChains(features, defaultGaugeMm);
+  const slipFeatures = createDoubleSlipFeatures(
+    sourceGraph.chains,
+    sourceGraph.edges,
+    sourceGraph.chains.map(chain =>
+      buildChainCoordinates(chain, sourceGraph.edges, sourceGraph.nodes)
+    ),
+    options.originCoordinate,
+    collectDoubleSlipAnchors(featureCollections, options.originCoordinate),
+  );
+  if (slipFeatures.length) {
+    features = splitFeaturesAtSplits([...extractedFeatures, ...slipFeatures]);
+    sourceGraph = buildSourceChains(features, defaultGaugeMm);
+  }
+  const { edges, chains, branchNodes, nodes, gaugeBoundaries } = sourceGraph;
   const chainCoordinates = chains.map(chain => buildChainCoordinates(chain, edges, nodes));
   smoothBranchJunctions(
     chains,
     edges,
     chainCoordinates,
     branchNodes,
+    nodes,
     options.originCoordinate,
-    options.defaultGaugeMm ?? 1067,
+    defaultGaugeMm,
   );
 
   const tracks: { [id: string]: SerializableTrack } = {};
@@ -945,10 +2062,10 @@ export function generateTracksFromFeatureCollections(
       gaugeMm,
       trackModels: [createTrackModel(gaugeMm)],
       idPrefix,
-      maxCurveRadius: 2500,
+      maxCurveRadius: maxAlignmentCurveRadius,
       minCurveRadius: 30,
-      minCurveLength: 10,
-      minCurveArcLength: 5,
+      minCurveLength: 5,
+      minCurveArcLength: 2,
       maxCurveDeflection: 1.0,
       resampleInterval: 2,
       closed,
@@ -959,6 +2076,38 @@ export function generateTracksFromFeatureCollections(
     trackIds.push(...alignment.trackIds);
   });
 
+  const connectReferencePair = (
+    first: {
+      trackId: string;
+      track: SerializableTrack;
+      side: 'start' | 'end';
+    },
+    second: {
+      trackId: string;
+      track: SerializableTrack;
+      side: 'start' | 'end';
+    },
+  ) => {
+    if (first.side === 'start') {
+      first.track.idOfTrackOrSwitchConnectedFromStart = second.trackId;
+      first.track.connectedFromStartIsTrack = true;
+      first.track.connectedFromStartIsToEnd = second.side === 'end';
+    } else {
+      first.track.idOfTrackOrSwitchConnectedFromEnd = second.trackId;
+      first.track.connectedFromEndIsTrack = true;
+      first.track.connectedFromEndIsToEnd = second.side === 'end';
+    }
+    if (second.side === 'start') {
+      second.track.idOfTrackOrSwitchConnectedFromStart = first.trackId;
+      second.track.connectedFromStartIsTrack = true;
+      second.track.connectedFromStartIsToEnd = first.side === 'end';
+    } else {
+      second.track.idOfTrackOrSwitchConnectedFromEnd = first.trackId;
+      second.track.connectedFromEndIsTrack = true;
+      second.track.connectedFromEndIsToEnd = first.side === 'end';
+    }
+  };
+
   branchNodes.forEach((endpoints, nodeIndex) => {
     const references = endpoints
       .map(endpoint => {
@@ -967,11 +2116,14 @@ export function generateTracksFromFeatureCollections(
         const trackId = endpoint.side === 'start' ? ids[0] : ids[ids.length - 1];
         const track = tracks[trackId];
         if (!track) return undefined;
+        const edge = getReferenceEdge(chains[endpoint.chainIndex], endpoint.side, edges);
+        const rawWayId = edge.feature.properties['@id'];
         return {
           trackId,
           track,
           side: endpoint.side,
           direction: getEndpointDirection(track, endpoint.side),
+          wayId: typeof rawWayId === 'string' ? rawWayId : '',
         };
       })
       .filter((reference): reference is NonNullable<typeof reference> => reference !== undefined);
@@ -979,26 +2131,43 @@ export function generateTracksFromFeatureCollections(
     if (references.length < 2) return;
 
     if (references.length === 2) {
-      const [first, second] = references;
-      if (first.side === 'start') {
-        first.track.idOfTrackOrSwitchConnectedFromStart = second.trackId;
-        first.track.connectedFromStartIsTrack = true;
-        first.track.connectedFromStartIsToEnd = second.side === 'end';
-      } else {
-        first.track.idOfTrackOrSwitchConnectedFromEnd = second.trackId;
-        first.track.connectedFromEndIsTrack = true;
-        first.track.connectedFromEndIsToEnd = second.side === 'end';
-      }
-      if (second.side === 'start') {
-        second.track.idOfTrackOrSwitchConnectedFromStart = first.trackId;
-        second.track.connectedFromStartIsTrack = true;
-        second.track.connectedFromStartIsToEnd = first.side === 'end';
-      } else {
-        second.track.idOfTrackOrSwitchConnectedFromEnd = first.trackId;
-        second.track.connectedFromEndIsTrack = true;
-        second.track.connectedFromEndIsToEnd = first.side === 'end';
-      }
+      connectReferencePair(references[0], references[1]);
       return;
+    }
+
+    if (references.length === 4) {
+      const pairCandidates: { first: number; second: number; score: number }[] = [];
+      for (let first = 0; first < references.length; first++) {
+        for (let second = first + 1; second < references.length; second++) {
+          const dot = references[first].direction.x * references[second].direction.x
+            + references[first].direction.z * references[second].direction.z;
+          const sameWay = references[first].wayId !== ''
+            && references[first].wayId === references[second].wayId;
+          if (!sameWay && -0.9 < dot) continue;
+          if (sameWay && 0 <= dot) continue;
+          pairCandidates.push({
+            first,
+            second,
+            score: (sameWay ? 100 : 0) - dot,
+          });
+        }
+      }
+      pairCandidates.sort((a, b) => b.score - a.score);
+      const usedReferences = new Set<number>();
+      const matchedPairs: [number, number][] = [];
+      pairCandidates.forEach(candidate => {
+        if (usedReferences.has(candidate.first) || usedReferences.has(candidate.second))
+          return;
+        usedReferences.add(candidate.first);
+        usedReferences.add(candidate.second);
+        matchedPairs.push([candidate.first, candidate.second]);
+      });
+      if (matchedPairs.length === 2 && usedReferences.size === 4) {
+        matchedPairs.forEach(([first, second]) => {
+          connectReferencePair(references[first], references[second]);
+        });
+        return;
+      }
     }
 
     let mainSecond = 1;
@@ -1083,3 +2252,7 @@ export function generateTracksFromFeatureCollections(
     gaugeBoundaries,
   };
 }
+
+
+
+

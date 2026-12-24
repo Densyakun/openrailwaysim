@@ -136,31 +136,73 @@ function projectPolyline(coordinates: Position[], originCoordinate: Position): V
 function resamplePolyline(points: Vec2[], interval: number): Vec2[] {
   if (points.length < 2) return [...points];
 
-  const result: Vec2[] = [points[0]];
-  let carry = 0;
+  let totalLength = 0;
+  for (let index = 1; index < points.length; index++)
+    totalLength += distance(points[index - 1], points[index]);
+  if (totalLength < 1e-6) return [points[0], points[points.length - 1]];
 
-  for (let index = 1; index < points.length; index++) {
+  const segments = Math.max(1, Math.round(totalLength / interval));
+  const step = totalLength / segments;
+  const result: Vec2[] = [points[0]];
+  let accumulated = 0;
+  let targetDistance = step;
+
+  for (let index = 1; index < points.length && result.length <= segments; index++) {
     const a = points[index - 1];
     const b = points[index];
     const segmentLength = distance(a, b);
     if (segmentLength < 1e-6) continue;
 
-    let positionOnSegment = 0;
-
-    while (carry + (segmentLength - positionOnSegment) >= interval) {
-      const step = interval - carry;
-      positionOnSegment += step;
-      result.push(lerp(a, b, positionOnSegment / segmentLength));
-      carry = 0;
+    while (result.length <= segments && targetDistance <= accumulated + segmentLength + 1e-9) {
+      const t = (targetDistance - accumulated) / segmentLength;
+      result.push(lerp(a, b, Math.max(0, Math.min(1, t))));
+      targetDistance += step;
     }
 
-    carry += segmentLength - positionOnSegment;
+    accumulated += segmentLength;
   }
 
   const last = points[points.length - 1];
   if (distance(result[result.length - 1], last) > 1e-3)
     result.push(last);
+  else
+    result[result.length - 1] = last;
 
+  return result;
+}
+
+function smoothResampledPoints(points: Vec2[], interval: number): Vec2[] {
+  if (points.length < 3) return points;
+
+  const kinematics = computeKinematics(points, interval);
+  const result: Vec2[] = [{ ...points[0] }];
+  let x = points[0].x;
+  let z = points[0].z;
+  for (let index = 0; index < points.length - 1; index++) {
+    const segmentLength = distance(points[index], points[index + 1]);
+    const heading = (kinematics.headings[index] + kinematics.headings[index + 1]) / 2;
+    x += Math.cos(heading) * segmentLength;
+    z -= Math.sin(heading) * segmentLength;
+    result.push({ x, z });
+  }
+
+  let totalLength = 0;
+  for (let index = 1; index < points.length; index++)
+    totalLength += distance(points[index - 1], points[index]);
+
+  const lastPoint = points[points.length - 1];
+  const drift = {
+    x: lastPoint.x - result[result.length - 1].x,
+    z: lastPoint.z - result[result.length - 1].z,
+  };
+  let accumulated = 0;
+  for (let index = 1; index < result.length; index++) {
+    accumulated += distance(points[index - 1], points[index]);
+    const t = totalLength > 1e-9 ? accumulated / totalLength : 1;
+    result[index].x += drift.x * t;
+    result[index].z += drift.z * t;
+  }
+  result[result.length - 1] = { ...lastPoint };
   return result;
 }
 
@@ -175,15 +217,25 @@ function computeKinematics(points: Vec2[], interval: number): Kinematics {
   const headings = new Array<number>(count).fill(0);
 
   for (let index = 0; index < count; index++) {
-    const start = Math.max(0, index - headingWindow);
-    const end = Math.min(count - 1, index + headingWindow);
-    headings[index] = directionToHeading(sub(points[end], points[start]));
+    const window = Math.min(headingWindow, index, count - 1 - index);
+    if (window === 0) {
+      const start = index === 0 ? 0 : count - 2;
+      const end = index === 0 ? 1 : count - 1;
+      headings[index] = directionToHeading(sub(points[end], points[start]));
+    } else {
+      headings[index] = directionToHeading(sub(points[index + window], points[index - window]));
+    }
   }
 
   for (let index = 1; index < count; index++)
     headings[index] = unwrapHeading(headings[index - 1], headings[index]);
 
-  const curvatureWindow = Math.max(1, Math.round(12 / interval));
+  if (3 <= count) {
+    headings[0] = 2 * headings[1] - headings[2];
+    headings[count - 1] = 2 * headings[count - 2] - headings[count - 3];
+  }
+
+  const curvatureWindow = Math.max(1, Math.round(4 / interval));
   const rawCurvatures = new Array<number>(count).fill(0);
 
   for (let index = 0; index < count; index++) {
@@ -228,7 +280,12 @@ function detectCurveIntervals(
 
     let end = index;
     let sum = 0;
-    while (end < flags.length && flags[end]) {
+    const sign = Math.sign(kinematics.curvatures[index]) || 1;
+    while (
+      end < flags.length
+      && flags[end]
+      && Math.sign(kinematics.curvatures[end]) === sign
+    ) {
       sum += kinematics.curvatures[end];
       end++;
     }
@@ -1435,7 +1492,7 @@ export function createAlignmentFromLineString(
   const closed = options.closed ?? false;
 
   const projected = projectPolyline(coordinates, options.originCoordinate);
-  let points = resamplePolyline(projected, interval);
+  let points = smoothResampledPoints(resamplePolyline(projected, interval), interval);
   if (points.length < 2) return { tracks: {}, trackIds: [], curveCount: 0 };
 
   let kinematics = computeKinematics(points, interval);

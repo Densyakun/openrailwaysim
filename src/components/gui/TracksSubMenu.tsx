@@ -15,6 +15,11 @@ import { socket } from '../Client';
 import CurveEditMenu from './CurveEditMenu';
 import { getSelectedTracks } from "@/lib/client/tracks/index";
 import { tracksState, offsetTrackState } from "@/lib/client/tracks/store";
+import {
+  defaultTrackShapeColors,
+  type TrackShapeColors,
+  type TrackShapeType,
+} from "@/lib/client/tracks/shapeColor";
 import React from 'react';
 import { MessageCode, send } from '@/lib/ws';
 import { curveEditMenuState } from '@/lib/client/curveEditMenu';
@@ -52,6 +57,7 @@ export const tracksSubMenuState = proxy<{
   tracksIsEditing: boolean;
   editingTrackIds: string[];
   showTrackTypes: boolean;
+  trackShapeColors: TrackShapeColors;
   showShortTracks: boolean;
   shortTrackThreshold: number;
 }>({
@@ -66,6 +72,7 @@ export const tracksSubMenuState = proxy<{
   tracksIsEditing: false,
   editingTrackIds: [],
   showTrackTypes: false,
+  trackShapeColors: { ...defaultTrackShapeColors },
   showShortTracks: false,
   shortTrackThreshold: 10,
 });
@@ -344,7 +351,12 @@ function TrackInfoPanel({ trackId }: { trackId: string }) {
 
 function MainMenu() {
   const { selectedTrackIds } = useSnapshot(tracksState);
-  const { showTrackTypes, showShortTracks, shortTrackThreshold } = useSnapshot(tracksSubMenuState);
+  const {
+    showTrackTypes,
+    trackShapeColors,
+    showShortTracks,
+    shortTrackThreshold,
+  } = useSnapshot(tracksSubMenuState);
   const { showTrackModels } = useSnapshot(sceneVisibilityState);
   const [heightInput, setHeightInput] = React.useState("");
   const [shortTrackThresholdInput, setShortTrackThresholdInput] = React.useState(shortTrackThreshold.toString());
@@ -563,8 +575,39 @@ function MainMenu() {
               tracksSubMenuState.showTrackTypes = e.target.checked;
             }}
           />
-          <Typography variant="body2">軌道タイプを色分け</Typography>
+          <Typography variant="body2">線路の形状を色分け表示</Typography>
         </Stack>
+        {showTrackTypes && (
+          <Stack spacing={0.5} sx={{ pl: 2 }}>
+            {(
+              [
+                ['straight', '直線'],
+                ['circular', '曲線'],
+                ['transition', '緩和曲線'],
+              ] as [TrackShapeType, string][]
+            ).map(([type, label]) =>
+              <Stack key={type} direction="row" spacing={1} alignItems="center">
+                <input
+                  type="color"
+                  aria-label={`${label}の色`}
+                  value={trackShapeColors[type]}
+                  onChange={(event) => {
+                    tracksSubMenuState.trackShapeColors[type] = event.target.value;
+                  }}
+                  style={{
+                    width: 36,
+                    height: 24,
+                    padding: 0,
+                    border: 'none',
+                    background: 'none',
+                    cursor: 'pointer',
+                  }}
+                />
+                <Typography variant="body2">{label}</Typography>
+              </Stack>
+            )}
+          </Stack>
+        )}
         <Stack direction="row" spacing={1} alignItems="center">
           <Checkbox
             checked={showShortTracks}

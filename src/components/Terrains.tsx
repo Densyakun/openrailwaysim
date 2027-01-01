@@ -1,6 +1,7 @@
-import React, { Suspense, useEffect, useMemo, useRef, useState } from "react"
+import React, { memo, Suspense, useEffect, useMemo, useRef, useState } from "react"
 import * as THREE from "three"
 import { useThree } from "@react-three/fiber"
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js"
 import { HeightmapType, merc, terrainZoom } from "@/lib/terrain"
 import FeatureObject from './FeatureObject'
 import SlopeBlendMaterial from './SlopeBlendMaterial'
@@ -8,7 +9,7 @@ import distance from "@turf/distance"
 import { useSnapshot } from "valtio"
 import { terrainsState } from "@/lib/client/terrains"
 import { guiState } from "@/lib/client/gui"
-import { Html, MeshDiscardMaterial, Plane } from "@react-three/drei"
+import { Html, Plane } from "@react-three/drei"
 import { useSceneVisibility } from "@/lib/client/sceneVisibility"
 import { getRelativePosition, getRotation } from "@/lib/gis"
 import {
@@ -55,6 +56,59 @@ function getTileBounds(tileX: number, tileY: number, originCoordinate: Position)
 }
 
 const TERRAIN_MAX_VIEW_DISTANCE = 8000;
+const TERRAIN_BATCH_TILE_SIZE = 6;
+
+type TerrainBaseEntry = {
+  geometry: THREE.BufferGeometry;
+  matrix: THREE.Matrix4;
+  chunkKey: string;
+};
+
+const TerrainBaseChunks = memo(function TerrainBaseChunks({
+  entries,
+}: {
+  entries: Map<string, TerrainBaseEntry>;
+}) {
+  const chunks = useMemo(() => {
+    const grouped = new Map<string, THREE.BufferGeometry[]>();
+    entries.forEach(entry => {
+      const geometry = entry.geometry.clone();
+      geometry.applyMatrix4(entry.matrix);
+      const group = grouped.get(entry.chunkKey);
+      if (group) group.push(geometry);
+      else grouped.set(entry.chunkKey, [geometry]);
+    });
+
+    const result: THREE.BufferGeometry[] = [];
+    grouped.forEach(geometries => {
+      const merged = geometries.length === 1
+        ? geometries[0]
+        : mergeGeometries(geometries, false);
+      if (merged !== geometries[0]) geometries.forEach(geometry => geometry.dispose());
+      if (merged) result.push(merged);
+    });
+    return result;
+  }, [entries]);
+
+  useEffect(() => () => {
+    chunks.forEach(geometry => geometry.dispose());
+  }, [chunks]);
+
+  return <>
+    {chunks.map((geometry, index) =>
+      <mesh
+        key={index}
+        geometry={geometry}
+        castShadow
+        receiveShadow
+      >
+        <Suspense fallback={<meshStandardMaterial />}>
+          <SlopeBlendMaterial />
+        </Suspense>
+      </mesh>
+    )}
+  </>;
+});
 
 function getTerrainLodStep(distance: number, currentStep: number) {
   const resolve = (margin: number) => {
@@ -81,6 +135,7 @@ function TerrainTile({
   brushes,
   originCoordinate,
   interactive,
+  onBaseGeometryChange,
 }: {
   tileX: number;
   tileY: number;
@@ -91,6 +146,10 @@ function TerrainTile({
   brushes?: ConstructionTerrainBrush[];
   originCoordinate: Position;
   interactive: boolean;
+  onBaseGeometryChange: (
+    key: string,
+    entry: TerrainBaseEntry | null,
+  ) => void;
 }) {
   const { hoveredTileX, hoveredTileY, selectedTileX, selectedTileY, showLodDebug } = useSnapshot(terrainsState);
   const { selectedTab } = useSnapshot(guiState);
@@ -231,6 +290,32 @@ function TerrainTile({
     originCoordinate,
   ]);
 
+  const tileKey = `${tileX}/${tileY}`;
+  const chunkKey = `${Math.floor(tileX / TERRAIN_BATCH_TILE_SIZE)}:${Math.floor(tileY / TERRAIN_BATCH_TILE_SIZE)}`;
+  const isHighlighted = selectedTab === "terrains" && (isHovered || isSelected);
+  const shouldBatch = !hidden && !csgGeometry && Boolean(baseGeometry);
+  const tileMatrix = useMemo(
+    () => getTileMatrix(tileX, tileY, originCoordinate),
+    [tileX, tileY, originCoordinate],
+  );
+
+  useEffect(() => {
+    onBaseGeometryChange(
+      tileKey,
+      shouldBatch && baseGeometry
+        ? { geometry: baseGeometry, matrix: tileMatrix, chunkKey }
+        : null,
+    );
+    return () => onBaseGeometryChange(tileKey, null);
+  }, [
+    onBaseGeometryChange,
+    tileKey,
+    shouldBatch,
+    baseGeometry,
+    tileMatrix,
+    chunkKey,
+  ]);
+
   if (hidden && !showLodDebug) return null;
 
   const geometry = hidden ? null : csgGeometry ?? baseGeometry;
@@ -248,29 +333,44 @@ function TerrainTile({
           : '#69f0ae';
 
   return <FeatureObject coordinate={merc.ll([tileX * 256, tileY * 256], terrainZoom)}>
-    {geometry && <>
-    <mesh
-      receiveShadow
-      geometry={geometry}
-    >
-      {
-        guiState.selectedTab === "terrains" && isHovered
+    {!hidden && csgGeometry &&
+      <mesh
+        castShadow
+        receiveShadow
+        geometry={csgGeometry}
+      >
+        {isHovered && selectedTab === "terrains"
           ? <meshBasicMaterial color="yellow" />
-          : guiState.selectedTab === "terrains" && isSelected
+          : isSelected && selectedTab === "terrains"
             ? <meshBasicMaterial color="red" />
             : <Suspense fallback={<meshStandardMaterial />}>
               <SlopeBlendMaterial />
-            </Suspense>
-      }
-    </mesh>
-    {/** 同じメッシュに影を落とすためにメッシュを分ける */}
-    <mesh
-      castShadow
-      geometry={geometry}
-    >
-      <MeshDiscardMaterial />
-    </mesh>
-    {/** 複雑なメッシュではonPointer~イベントが重いので簡単なジオメトリに分ける */}
+            </Suspense>}
+      </mesh>
+    }
+    {!hidden && !csgGeometry && baseGeometry && isHighlighted &&
+      <mesh
+        castShadow
+        receiveShadow
+        geometry={baseGeometry}
+      >
+        {isHovered
+          ? <meshBasicMaterial
+            color="yellow"
+            polygonOffset
+            polygonOffsetFactor={-1}
+            polygonOffsetUnits={-1}
+          />
+          : <meshBasicMaterial
+            color="red"
+            polygonOffset
+            polygonOffsetFactor={-1}
+            polygonOffsetUnits={-1}
+          />}
+      </mesh>
+    }
+    {!hidden && geometry && <>
+    {/** 褁E��なメチE��ュではonPointer~イベントが重いので簡単なジオメトリに刁E��めE*/}
     {selectedTab === "terrains" && !isEditingConstruction && interactive &&
       <Plane
         args={[terrainSize, terrainSize, 1, 1]}
@@ -344,14 +444,16 @@ export default function Terrains() {
   // 地形タブを開いているときだけ「Visible」設定を使い、それ以外では常に表示する
   const effectiveVisible = selectedTab === "terrains" ? isVisible : true;
 
-  return <TerrainsContent
-    visible={effectiveVisible && showTerrains}
-    terrains={terrains as never}
-    originCoordinate={originCoordinate as Position}
-    constructionZones={constructionZones as never}
-    tunnels={tunnels as never}
-    tracks={tracks as never}
-  />;
+  return <Suspense fallback={null}>
+    <TerrainsContent
+      visible={effectiveVisible && showTerrains}
+      terrains={terrains as never}
+      originCoordinate={originCoordinate as Position}
+      constructionZones={constructionZones as never}
+      tunnels={tunnels as never}
+      tracks={tracks as never}
+    />
+  </Suspense>;
 }
 
 function TerrainsContent({
@@ -372,6 +474,30 @@ function TerrainsContent({
   const { isEditingZone, isEditingTunnel } = useSnapshot(constructionState);
   const isEditing = isEditingZone || isEditingTunnel;
   const stableBrushes = useRef<ConstructionTerrainBrush[]>([]);
+  const [baseEntries, setBaseEntries] = useState(() => new Map<string, TerrainBaseEntry>());
+  const handleBaseGeometryChange = React.useCallback((
+    key: string,
+    entry: TerrainBaseEntry | null,
+  ) => {
+    setBaseEntries(previous => {
+      if (!entry) {
+        if (!previous.has(key)) return previous;
+        const next = new Map(previous);
+        next.delete(key);
+        return next;
+      }
+      const existing = previous.get(key);
+      if (
+        existing
+        && existing.geometry === entry.geometry
+        && existing.matrix === entry.matrix
+        && existing.chunkKey === entry.chunkKey
+      ) return previous;
+      const next = new Map(previous);
+      next.set(key, entry);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     if (!isEditing) return;
@@ -424,6 +550,7 @@ function TerrainsContent({
 
   return <>
     <group visible={visible}>
+      <TerrainBaseChunks entries={baseEntries} />
       {Object.keys(terrains).map(tileY_ =>
         <React.Fragment key={tileY_}>
           {Object.keys(terrains[tileY_]).map(tileX_ => {
@@ -437,10 +564,11 @@ function TerrainsContent({
               heightmap={terrains[tileY_][tileX_] as HeightmapType}
               eastHeightmap={terrains[tileY_]?.[tileX + 1] as HeightmapType}
               southHeightmap={terrains[tileY + 1]?.[tileX_] as HeightmapType}
-              southeastHeightmap={terrains[tileY + 1]?.[tileX + 1] as HeightmapType}
+              southeastHeightmap={terrains[tileY + 1]?.[tileX_ + 1] as HeightmapType}
               brushes={brushesByTile.get(`${tileX}/${tileY}`)}
               originCoordinate={originCoordinate}
               interactive={visible}
+              onBaseGeometryChange={handleBaseGeometryChange}
             />;
           })}
         </React.Fragment>

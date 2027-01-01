@@ -55,7 +55,7 @@ export default function CameraControls() {
   const { mainControlsKey } = useSnapshot(cameraControlsModeState)
   const { editingTrainFormat } = useSnapshot(trainsTabPanelState);
   const { selectedTab } = useSnapshot(guiState);
-  const { camera, gl } = useThree();
+  const { camera, gl, invalidate } = useThree();
 
   const isPreviewMode = !!editingTrainFormat && selectedTab === "trains";
   const is2DEditing = mainCameraKey === "orthographicCamera"
@@ -71,6 +71,11 @@ export default function CameraControls() {
   const lastTarget = React.useRef(new THREE.Vector3());
   const topDownHeightRef = React.useRef(0);
   const rotation2DAngleRef = React.useRef(0);
+  const saved3DViewRef = React.useRef<{
+    horizontalRadius: number;
+    verticalOffset: number;
+  } | null>(null);
+  const was2DEditingRef = React.useRef(false);
   const rotationInertiaRef = React.useRef(0);
   const rotationDragRef = React.useRef<{
     pointerId: number | null;
@@ -284,6 +289,55 @@ export default function CameraControls() {
   }, [getActiveControls]);
 
   React.useEffect(() => {
+    const perspectiveCamera = cameraRefs["perspectiveCamera"] as THREE.PerspectiveCamera | undefined;
+    const controls = getActiveControls();
+    const target = controls?.target ?? lastTarget.current;
+
+    if (is2DEditing && !was2DEditingRef.current) {
+      if (perspectiveCamera) {
+        const dx = perspectiveCamera.position.x - target.x;
+        const dz = perspectiveCamera.position.z - target.z;
+        const horizontalRadius = Math.hypot(dx, dz);
+        if (1e-4 < horizontalRadius) {
+          rotation2DAngleRef.current = Math.atan2(dx, dz);
+          saved3DViewRef.current = {
+            horizontalRadius,
+            verticalOffset: perspectiveCamera.position.y - target.y,
+          };
+        }
+        topDownHeightRef.current = Math.max(
+          100,
+          perspectiveCamera.position.distanceTo(target),
+        );
+      }
+      rotationInertiaRef.current = 0;
+      invalidate();
+    } else if (!is2DEditing && was2DEditingRef.current) {
+      const saved = saved3DViewRef.current;
+      if (saved && perspectiveCamera) {
+        const angle = rotation2DAngleRef.current;
+        perspectiveCamera.position.set(
+          target.x + Math.sin(angle) * saved.horizontalRadius,
+          target.y + saved.verticalOffset,
+          target.z + Math.cos(angle) * saved.horizontalRadius,
+        );
+        perspectiveCamera.up.set(0, 1, 0);
+        if (controls) {
+          controls.target.copy(target);
+          controls.update();
+        }
+        perspectiveCamera.lookAt(target);
+        perspectiveCamera.updateMatrixWorld();
+      }
+      saved3DViewRef.current = null;
+      topDownHeightRef.current = 0;
+      rotationInertiaRef.current = 0;
+      invalidate();
+    }
+    was2DEditingRef.current = is2DEditing;
+  }, [is2DEditing, cameraRefs, getActiveControls, invalidate]);
+
+  React.useEffect(() => {
     const controls = getActiveControls();
     if (!controls) return;
 
@@ -379,8 +433,6 @@ export default function CameraControls() {
       };
 
       if (!is2DEditing) {
-        topDownHeightRef.current = 0;
-        rotation2DAngleRef.current = 0;
         rotationInertiaRef.current = 0;
         clear2DNavigationNorthUpRequest();
         checkCameraMovement();

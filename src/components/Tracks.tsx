@@ -10,6 +10,7 @@ import { onClickAddingTrack } from './gui/CurveEditMenu';
 import { featureCollectionsTabPanelState } from './gui/FeatureCollectionsTabPanel';
 import { getNumberOfCurvePoints, getRotationFromTwoPoints } from "@/lib/client/tracks/index"
 import { tracksState, offsetTrackState } from "@/lib/client/tracks/store"
+import { getTrackShapeColor, type TrackShapeColors } from "@/lib/client/tracks/shapeColor"
 import { useSceneVisibility } from "@/lib/client/sceneVisibility"
 import { constructionState } from '@/lib/client/construction'
 import { guiState } from '@/lib/client/gui';
@@ -508,6 +509,7 @@ export default function Tracks() {
     editingTrackIds,
     isOffsetting,
     showTrackTypes,
+    trackShapeColors,
     showShortTracks,
     shortTrackThreshold,
   } = useSnapshot(tracksSubMenuState);
@@ -748,6 +750,7 @@ export default function Tracks() {
     editingTrackIds,
     isOffsetting,
     showTrackTypes,
+    trackShapeColors,
     showShortTracks,
     shortTrackThreshold,
     sections,
@@ -1002,6 +1005,7 @@ export default function Tracks() {
     editingTrackIds,
     isOffsetting,
     showTrackTypes,
+    trackShapeColors,
     showShortTracks,
     shortTrackThreshold,
     isAddingTrainFormat,
@@ -1446,20 +1450,6 @@ function getGradientAtPosition(points: { position: number; gradient: number }[],
   return beforePoint.gradient + t * (afterPoint.gradient - beforePoint.gradient);
 }
 
-function getTrackTypeColor(track: Track): string | undefined {
-  // 緩和曲線
-  if ((track as TransitionCurve).transitionCurves !== undefined) {
-    return "#0f0"; // 緩和曲線は緑
-  }
-  // 円曲線（曲率半径が0でない直線以外）
-  if (track.radius !== 0) {
-    return "#00f"; // 円曲線は青
-  }
-  // 直線
-  return "#ff0"; // 直線は黄
-}
-
-
 type TrackColorContext = {
   isAddingCurve: boolean;
   isEditingModels: boolean;
@@ -1467,6 +1457,7 @@ type TrackColorContext = {
   editingTrackIds: readonly string[];
   isOffsetting: boolean;
   showTrackTypes: boolean;
+  trackShapeColors: TrackShapeColors;
   showShortTracks: boolean;
   shortTrackThreshold: number;
   sections: readonly { routes: readonly { trackIds: readonly string[] }[] }[];
@@ -1512,6 +1503,7 @@ function getTrackColorOnTrackMode(
     editingTrackIds,
     isOffsetting,
     showTrackTypes,
+    trackShapeColors,
     showShortTracks,
     shortTrackThreshold,
     sections,
@@ -1575,7 +1567,7 @@ function getTrackColorOnTrackMode(
     if (isHoverConnectedTrack) return "#00f";
     if (showTrackTypes && !tracksIsEditing && !isOffsetting && !hasSelectedTracks) {
       const track = tracks[trackId];
-      if (track) return getTrackTypeColor(track as Track);
+      if (track) return getTrackShapeColor(track as Track, trackShapeColors);
     }
     if (showShortTracks) {
       const track = tracks[trackId] as Track | undefined;

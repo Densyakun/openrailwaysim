@@ -1,11 +1,14 @@
+import { useState } from 'react';
 import * as THREE from 'three';
 import { v4 as uuidv4 } from 'uuid';
 import { proxy, useSnapshot } from 'valtio';
 import { Button, ButtonGroup, IconButton, Paper, Stack, TextField, Tooltip } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
 import ApartmentIcon from '@mui/icons-material/Apartment';
+import CheckIcon from '@mui/icons-material/Check';
 import CircleOutlinedIcon from '@mui/icons-material/CircleOutlined';
 import CloudDownloadIcon from '@mui/icons-material/CloudDownload';
+import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import DeselectIcon from '@mui/icons-material/Deselect';
 import EditIcon from '@mui/icons-material/Edit';
 import PlaceIcon from '@mui/icons-material/Place';
@@ -338,13 +341,33 @@ function OriginCoordinateReadOnlyTextField() {
   />;
 }
 
+function getFeatureIdText(feature: Feature | undefined, featureIndex: number) {
+  const properties = (feature?.properties ?? {}) as Record<string, unknown>;
+  const id = typeof properties['@id'] === 'string' ? properties['@id'] : '';
+  const name = typeof properties.name === 'string' ? properties.name : '';
+  const idText = id || `feature #${featureIndex}`;
+  return name ? `${idText} (${name})` : idText;
+}
+
 function MainMenu() {
-  const count: { [key: string]: number } = {};
+  const [copiedFeatureKey, setCopiedFeatureKey] = useState<string | null>(null);
+  const selectedEntries: {
+    featureAt: FeatureAt;
+    feature: Feature | undefined;
+    segmentCount: number;
+  }[] = [];
+  const selectedIndexes = new Map<string, number>();
   gisState.selectedFeatures.forEach(featureAt => {
-    if (count[featureAt.featureCollectionId] === undefined)
-      count[featureAt.featureCollectionId] = 1;
-    else
-      count[featureAt.featureCollectionId]++;
+    const key = `${featureAt.featureCollectionId}\0${featureAt.featureIndex}`;
+    const existingIndex = selectedIndexes.get(key);
+    if (existingIndex !== undefined) {
+      selectedEntries[existingIndex].segmentCount++;
+      return;
+    }
+    const feature = store.data.featureCollections[featureAt.featureCollectionId]
+      ?.value.features[featureAt.featureIndex];
+    selectedIndexes.set(key, selectedEntries.length);
+    selectedEntries.push({ featureAt, feature, segmentCount: 1 });
   });
 
   return <Paper sx={{
@@ -365,8 +388,55 @@ function MainMenu() {
           </IconButton>
         </Tooltip>
         <div>Selected: {gisState.selectedFeatures.length}</div>
-        {Object.keys(count).map(key => <div key={key}> {key}: {count[key]}</div>)}
       </Stack>
+      {selectedEntries.length > 0 && <Stack spacing={0.5} sx={{ pl: 1 }}>
+        {selectedEntries.map(({ featureAt, feature, segmentCount }) => {
+          const featureId = getFeatureIdText(feature, featureAt.featureIndex);
+          const properties = (feature?.properties ?? {}) as Record<string, unknown>;
+          const osmId = typeof properties['@id'] === 'string' ? properties['@id'] : '';
+          const featureKey = `${featureAt.featureCollectionId}\0${featureAt.featureIndex}`;
+          const copied = copiedFeatureKey === featureKey;
+          return <Stack
+            key={featureKey}
+            direction="row"
+            spacing={1}
+            alignItems="center"
+          >
+            <div>{featureId}</div>
+            {osmId && <Tooltip title={copied ? 'Copied' : 'Copy way ID'} disableInteractive>
+              <IconButton
+                size="small"
+                color={copied ? 'success' : 'default'}
+                onClick={() => {
+                  const clipboard = navigator.clipboard;
+                  if (!clipboard) return;
+                  void clipboard.writeText(osmId).then(() => {
+                    setCopiedFeatureKey(featureKey);
+                    window.setTimeout(() => {
+                      setCopiedFeatureKey(current => current === featureKey ? null : current);
+                    }, 1500);
+                  }).catch(() => undefined);
+                }}
+              >
+                {copied ? <CheckIcon fontSize="small" /> : <ContentCopyIcon fontSize="small" />}
+              </IconButton>
+            </Tooltip>}
+            <div>{featureAt.featureCollectionId}</div>
+            {1 < segmentCount && <div>segments: {segmentCount}</div>}
+            <Tooltip title="Move camera to this feature" disableInteractive>
+              <IconButton size="small" onClick={() => {
+                if (!feature) return;
+                const target = centroid(feature);
+                setCameraTargetPosition(
+                  getRelativePosition(target.geometry.coordinates, store.data.originCoordinate),
+                );
+              }}>
+                <PlaceIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          </Stack>;
+        })}
+      </Stack>}
       <CameraSwitch />
       <FeatureCollectionFilterControls />
       <SceneVisibilityControls showTrackModels title="他の項目の表示" />

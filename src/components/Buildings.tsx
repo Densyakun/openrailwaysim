@@ -3,11 +3,10 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Feature, Position } from 'geojson'
 import { useFrame, useThree } from '@react-three/fiber'
 
-import { store } from '@/lib/game'
 import { useStoreData } from '@/lib/client/useStoreData'
-import { BuildingSourceEntry, buildBuildingGeometryData } from '@/lib/buildings'
+import { BuildingGeometryData, BuildingSourceEntry, buildBuildingGeometryData } from '@/lib/buildings'
 import { useSceneVisibility } from '@/lib/client/sceneVisibility'
-import { getBuildingMaterials } from './buildingTextures'
+import { getBuildingMaterial } from './buildingTextures'
 import { measurePerformance } from '@/lib/client/performance'
 import { cameraControlsState } from './cameras-and-controls/CameraControls'
 
@@ -79,19 +78,56 @@ function createBuildingIndex(entries: BuildingSourceEntry[], originCoordinate: P
   });
 }
 
-function createGeometry(
-  positions: Float32Array,
-  normals: Float32Array,
-  uvs: Float32Array,
-  colors: Float32Array,
-) {
-  if (!positions.length || !normals.length || !uvs.length || !colors.length) return undefined;
+function concatenateFloat32(arrays: Float32Array[]) {
+  const total = arrays.reduce((sum, array) => sum + array.length, 0);
+  const result = new Float32Array(total);
+  let offset = 0;
+  arrays.forEach(array => {
+    result.set(array, offset);
+    offset += array.length;
+  });
+  return result;
+}
+
+function createMergedBuildingGeometry(data: BuildingGeometryData) {
+  const positions = concatenateFloat32([
+    data.wallPositions,
+    data.roofPositions,
+    data.foundationPositions,
+  ]);
+  if (!positions.length) return undefined;
+
+  const normals = concatenateFloat32([
+    data.wallNormals,
+    data.roofNormals,
+    data.foundationNormals,
+  ]);
+  const uvs = concatenateFloat32([
+    data.wallUvs,
+    data.roofUvs,
+    data.foundationUvs,
+  ]);
+  const colors = concatenateFloat32([
+    data.wallColors,
+    data.roofColors,
+    data.foundationColors,
+  ]);
+  const wallVertexCount = data.wallPositions.length / 3;
+  const roofVertexCount = data.roofPositions.length / 3;
+  const foundationVertexCount = data.foundationPositions.length / 3;
+  const surfaces = new Float32Array(
+    wallVertexCount + roofVertexCount + foundationVertexCount,
+  );
+  surfaces.fill(0, 0, wallVertexCount);
+  surfaces.fill(1, wallVertexCount, wallVertexCount + roofVertexCount);
+  surfaces.fill(2, wallVertexCount + roofVertexCount);
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geometry.setAttribute('aSurface', new THREE.BufferAttribute(surfaces, 1));
   geometry.computeBoundingSphere();
   geometry.computeBoundingBox();
 
@@ -122,39 +158,29 @@ export const BuildingMeshes = memo(function BuildingMeshes({ entries }: { entrie
     [entries, originCoordinate, terrains, followTerrain, foundationDepth, floorHeight, seed, variation],
   );
 
-  const geometries = useMemo(() => measurePerformance("Buildings buffers", () => data ? {
-    wall: createGeometry(data.wallPositions, data.wallNormals, data.wallUvs, data.wallColors),
-    roof: createGeometry(data.roofPositions, data.roofNormals, data.roofUvs, data.roofColors),
-    foundation: createGeometry(
-      data.foundationPositions,
-      data.foundationNormals,
-      data.foundationUvs,
-      data.foundationColors,
-    ),
-  } : undefined), [data]);
+  const geometry = useMemo(
+    () => measurePerformance("Buildings buffers", () => data
+      ? createMergedBuildingGeometry(data)
+      : undefined),
+    [data],
+  );
 
-  const materials = useMemo(
-    () => data?.buildingCount ? getBuildingMaterials() : undefined,
+  const material = useMemo(
+    () => data?.buildingCount ? getBuildingMaterial() : undefined,
     [data?.buildingCount],
   );
 
   useEffect(() => {
     invalidate();
-  }, [data, geometries, materials, invalidate]);
+  }, [data, geometry, material, invalidate]);
 
   useEffect(() => () => {
-    geometries?.wall?.dispose();
-    geometries?.roof?.dispose();
-    geometries?.foundation?.dispose();
-  }, [geometries]);
+    geometry?.dispose();
+  }, [geometry]);
 
-  if (!data?.buildingCount || !geometries?.wall || !geometries?.roof || !materials) return null;
+  if (!data?.buildingCount || !geometry || !material) return null;
 
-  return <>
-    <mesh geometry={geometries.wall} material={materials.wall} />
-    <mesh geometry={geometries.roof} material={materials.roof} />
-    {geometries.foundation ? <mesh geometry={geometries.foundation} material={materials.foundation} /> : null}
-  </>;
+  return <mesh geometry={geometry} material={material} />;
 });
 
 /**

@@ -1,28 +1,14 @@
 import * as THREE from 'three'
 
-export type BuildingMaterials = {
-  wall: THREE.MeshStandardMaterial;
-  roof: THREE.MeshStandardMaterial;
-  foundation: THREE.MeshStandardMaterial;
-}
+let cachedMaterial: THREE.MeshStandardMaterial | undefined
 
-let cachedMaterials: BuildingMaterials | undefined
-
-function createFacadeTexture() {
+function drawFacade(context: CanvasRenderingContext2D) {
   const width = 256
   const height = 192
-  const canvas = document.createElement('canvas')
-  canvas.width = width
-  canvas.height = height
 
-  const context = canvas.getContext('2d')
-  if (!context) return undefined
-
-  // 壁面の下地
   context.fillStyle = '#c9c4b8'
   context.fillRect(0, 0, width, height)
 
-  // 経年変化の薄いムラ
   for (let index = 0; index < 500; index++) {
     const x = Math.random() * width
     const y = Math.random() * height
@@ -33,17 +19,14 @@ function createFacadeTexture() {
     context.fillRect(x, y, 2, 2)
   }
 
-  // 1タイル = 横4m × 高さ3m（1階分）
   const windowWidth = 72
   const windowHeight = 88
   const windowTop = 52
 
   const drawWindow = (x: number) => {
-    // 枠
     context.fillStyle = '#5b5f63'
     context.fillRect(x - 6, windowTop - 6, windowWidth + 12, windowHeight + 12)
 
-    // ガラス
     const gradient = context.createLinearGradient(0, windowTop, 0, windowTop + windowHeight)
     gradient.addColorStop(0, '#8ea9b8')
     gradient.addColorStop(0.5, '#627c8b')
@@ -51,12 +34,10 @@ function createFacadeTexture() {
     context.fillStyle = gradient
     context.fillRect(x, windowTop, windowWidth, windowHeight)
 
-    // 桟
     context.fillStyle = '#d4d0c6'
     context.fillRect(x + windowWidth / 2 - 2, windowTop, 4, windowHeight)
     context.fillRect(x, windowTop + windowHeight / 2 - 2, windowWidth, 4)
 
-    // 反射
     context.fillStyle = 'rgba(255,255,255,0.16)'
     context.beginPath()
     context.moveTo(x + 8, windowTop + 8)
@@ -69,29 +50,14 @@ function createFacadeTexture() {
   drawWindow(30)
   drawWindow(154)
 
-  // 階の区切り
   context.fillStyle = 'rgba(0,0,0,0.12)'
   context.fillRect(0, height - 8, width, 8)
   context.fillStyle = 'rgba(255,255,255,0.18)'
   context.fillRect(0, 0, width, 6)
-
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.colorSpace = THREE.SRGBColorSpace
-  texture.wrapS = THREE.RepeatWrapping
-  texture.wrapT = THREE.RepeatWrapping
-  texture.anisotropy = 4
-  texture.needsUpdate = true
-  return texture
 }
 
-function createRoofTexture() {
+function drawRoof(context: CanvasRenderingContext2D) {
   const size = 256
-  const canvas = document.createElement('canvas')
-  canvas.width = size
-  canvas.height = size
-
-  const context = canvas.getContext('2d')
-  if (!context) return undefined
 
   context.fillStyle = '#6f706e'
   context.fillRect(0, 0, size, size)
@@ -103,45 +69,89 @@ function createRoofTexture() {
     context.fillStyle = `rgba(${value},${value},${value},${Math.random() * 0.08})`
     context.fillRect(x, y, 1.5, 1.5)
   }
+}
+
+function createBuildingAtlasTexture() {
+  const size = 512
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+
+  const context = canvas.getContext('2d')
+  if (!context) return undefined
+
+  const facadeCanvas = document.createElement('canvas')
+  facadeCanvas.width = 256
+  facadeCanvas.height = 192
+  const facadeContext = facadeCanvas.getContext('2d')
+  if (facadeContext) {
+    drawFacade(facadeContext)
+    context.drawImage(facadeCanvas, 0, 0)
+  }
+
+  const roofCanvas = document.createElement('canvas')
+  roofCanvas.width = 256
+  roofCanvas.height = 256
+  const roofContext = roofCanvas.getContext('2d')
+  if (roofContext) {
+    drawRoof(roofContext)
+    context.drawImage(roofCanvas, 256, 0)
+  }
+
+  // Foundation and plain surfaces sample this white area, tinted by vertex colors.
+  context.fillStyle = '#ffffff'
+  context.fillRect(0, 256, size, size - 256)
 
   const texture = new THREE.CanvasTexture(canvas)
   texture.colorSpace = THREE.SRGBColorSpace
-  texture.wrapS = THREE.RepeatWrapping
-  texture.wrapT = THREE.RepeatWrapping
+  texture.wrapS = THREE.ClampToEdgeWrapping
+  texture.wrapT = THREE.ClampToEdgeWrapping
   texture.anisotropy = 4
   texture.needsUpdate = true
   return texture
 }
 
 /**
- * 建物用マテリアルを生成する。テクスチャはアプリ内で共有する。
+ * 建物全体を1ドローコールで描画するための共有マテリアル。
+ * 壁・屋根・基礎の3種類を1枚のテクスチャアトラスにまとめ、
+ * 頂点属性 aSurface で参照領域を切り替える。
  */
-export function getBuildingMaterials(): BuildingMaterials {
-  if (cachedMaterials) return cachedMaterials
+export function getBuildingMaterial(): THREE.MeshStandardMaterial {
+  if (cachedMaterial) return cachedMaterial
 
-  const facadeTexture = createFacadeTexture()
-  const roofTexture = createRoofTexture()
-
-  cachedMaterials = {
-    wall: new THREE.MeshStandardMaterial({
-      map: facadeTexture,
-      vertexColors: true,
-      roughness: 0.88,
-      metalness: 0.02,
-    }),
-    roof: new THREE.MeshStandardMaterial({
-      map: roofTexture,
-      vertexColors: true,
-      roughness: 0.95,
-      metalness: 0,
-    }),
-    foundation: new THREE.MeshStandardMaterial({
-      color: '#ffffff',
-      vertexColors: true,
-      roughness: 1,
-      metalness: 0,
-    }),
+  const atlasTexture = createBuildingAtlasTexture()
+  const material = new THREE.MeshStandardMaterial({
+    map: atlasTexture,
+    vertexColors: true,
+    roughness: 0.9,
+    metalness: 0.02,
+  })
+  material.onBeforeCompile = shader => {
+    shader.vertexShader = `attribute float aSurface;
+varying float vBuildingSurface;
+${shader.vertexShader.replace(
+  '#include <begin_vertex>',
+  `#include <begin_vertex>
+  vBuildingSurface = aSurface;`,
+)}`
+    shader.fragmentShader = `varying float vBuildingSurface;
+${shader.fragmentShader.replace(
+  '#include <map_fragment>',
+  `#ifdef USE_MAP
+    vec2 buildingUv;
+    if (vBuildingSurface < 0.5) {
+      buildingUv = vec2(fract(vMapUv.x) * 0.5, 0.625 + fract(vMapUv.y) * 0.375);
+    } else if (vBuildingSurface < 1.5) {
+      buildingUv = vec2(0.5 + fract(vMapUv.x) * 0.5, 0.5 + fract(vMapUv.y) * 0.5);
+    } else {
+      buildingUv = vec2(0.25, 0.25);
+    }
+    diffuseColor *= texture2D(map, buildingUv);
+  #endif`,
+)}`
   }
+  material.customProgramCacheKey = () => 'building-atlas-material-v1'
 
-  return cachedMaterials
+  cachedMaterial = material
+  return cachedMaterial
 }

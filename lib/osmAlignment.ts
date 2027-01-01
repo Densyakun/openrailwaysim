@@ -6,7 +6,7 @@ import {
   applyTransitionCurveToSerializableTrack, connectTwoTracks, createTransitionCurve,
   getPosition, getTransitionCurveData,
 } from "./tracks";
-import type { SerializableTrack, SerializableTransitionCurve, Track, TrackModel, TransitionCurve } from "./tracks";
+import type { SerializableTrack, Track, TrackModel, TransitionCurve } from "./tracks";
 import { getRelativePosition } from "./gis";
 
 export type LineAlignmentOptions = {
@@ -26,6 +26,10 @@ export type LineAlignmentOptions = {
   maxCurveDeflection?: number;
   resampleInterval?: number;
   closed?: boolean;
+  minStartStraightLength?: number;
+  minEndStraightLength?: number;
+  forcedStartDirection?: { x: number; z: number };
+  forcedEndDirection?: { x: number; z: number };
 };
 
 export type LineAlignmentResult = {
@@ -171,41 +175,6 @@ function resamplePolyline(points: Vec2[], interval: number): Vec2[] {
   return result;
 }
 
-function smoothResampledPoints(points: Vec2[], interval: number): Vec2[] {
-  if (points.length < 3) return points;
-
-  const kinematics = computeKinematics(points, interval);
-  const result: Vec2[] = [{ ...points[0] }];
-  let x = points[0].x;
-  let z = points[0].z;
-  for (let index = 0; index < points.length - 1; index++) {
-    const segmentLength = distance(points[index], points[index + 1]);
-    const heading = (kinematics.headings[index] + kinematics.headings[index + 1]) / 2;
-    x += Math.cos(heading) * segmentLength;
-    z -= Math.sin(heading) * segmentLength;
-    result.push({ x, z });
-  }
-
-  let totalLength = 0;
-  for (let index = 1; index < points.length; index++)
-    totalLength += distance(points[index - 1], points[index]);
-
-  const lastPoint = points[points.length - 1];
-  const drift = {
-    x: lastPoint.x - result[result.length - 1].x,
-    z: lastPoint.z - result[result.length - 1].z,
-  };
-  let accumulated = 0;
-  for (let index = 1; index < result.length; index++) {
-    accumulated += distance(points[index - 1], points[index]);
-    const t = totalLength > 1e-9 ? accumulated / totalLength : 1;
-    result[index].x += drift.x * t;
-    result[index].z += drift.z * t;
-  }
-  result[result.length - 1] = { ...lastPoint };
-  return result;
-}
-
 function computeKinematics(points: Vec2[], interval: number): Kinematics {
   const count = points.length;
   const distances = new Array<number>(count).fill(0);
@@ -298,7 +267,7 @@ function detectCurveIntervals(
     index = end;
   }
 
-  const mergeGap = Math.max(1, Math.round(40 / options.resampleInterval));
+  const mergeGap = Math.max(1, Math.round(5 / options.resampleInterval));
   const merged: CurveInterval[] = [];
 
   rawIntervals.forEach(interval => {
@@ -525,14 +494,31 @@ function fitCircle(points: Vec2[]): { center: Vec2; radius: number } | null {
  * 緩和曲線長を求める。
  * 在来線の一般的な計算（カントによる3点支持・乗り心地・カント不足の変化）を使用する。
  */
-export function calculateTransitionLength(designSpeedKmh: number, radius: number, gaugeMm: number) {
+export function calculateCantMeters(designSpeedKmh: number, radius: number, gaugeMm: number) {
   if (!Number.isFinite(radius) || radius <= 0) return 0;
 
   const speed = Math.max(0, designSpeedKmh);
   const standardGauge = gaugeMm >= 1435;
   const cantConstant = standardGauge ? 11.3 : 8.4;
   const maxCant = 0.105;
-  const cant = Math.min(maxCant, Math.max(0, cantConstant * speed * speed / radius / 1000));
+  return Math.min(maxCant, Math.max(0, cantConstant * speed * speed / radius / 1000));
+}
+
+export function calculateCantAngle(designSpeedKmh: number, radius: number, gaugeMm: number) {
+  if (!Number.isFinite(radius) || radius <= 0) return 0;
+
+  const cantMeters = calculateCantMeters(designSpeedKmh, radius, gaugeMm);
+  const gaugeMeters = gaugeMm / 1000;
+  if (gaugeMeters <= 0) return 0;
+  return Math.asin(clamp(cantMeters / gaugeMeters, -1, 1));
+}
+
+export function calculateTransitionLength(designSpeedKmh: number, radius: number, gaugeMm: number) {
+  if (!Number.isFinite(radius) || radius <= 0) return 0;
+
+  const speed = Math.max(0, designSpeedKmh);
+  const standardGauge = gaugeMm >= 1435;
+  const cant = calculateCantMeters(designSpeedKmh, radius, gaugeMm);
   const cantDeficiency = standardGauge ? 0.050 : 0.070;
 
   const l1 = 300 * cant;
@@ -559,6 +545,7 @@ function actualTangentLength(
   isRight: boolean,
 ) {
   const deflectionAbs = Math.abs(deflection);
+  if (transitionLength < 0.01) return tangentLength(radius, 0, deflectionAbs);
   const sign = isRight ? -1 : 1;
   const curvature = sign / radius;
   const first = getTransitionCurveData(0, curvature, transitionLength);
@@ -621,9 +608,13 @@ function solveCurve(
     tangent = tangentLength(radius, transitionLength, deflectionAbs);
   }
 
-  if (tangent > tangentLimit) {
+  if (transitionLength < 5 || tangent > tangentLimit) {
     transitionLength = 0;
-    radius = tangentLimit / Math.tan(deflectionAbs / 2);
+    radius = clamp(
+      Math.min(fittedRadius, tangentLimit / Math.tan(deflectionAbs / 2)),
+      minRadius,
+      20000,
+    );
     tangent = tangentLength(radius, transitionLength, deflectionAbs);
   }
 
@@ -649,7 +640,7 @@ function fitCurveToTangent(
   let transitionLength = Math.min(nominalTransition, 0.8 * radius * deflectionAbs);
   let tangent = tangentLength(radius, transitionLength, deflectionAbs);
 
-  for (let iteration = 0; iteration < 80 && Math.abs(tangent - targetTangent) > 0.02; iteration++) {
+  for (let iteration = 0; iteration < 80 && Math.abs(tangent - targetTangent) > 0.001; iteration++) {
     if (tangent > targetTangent) {
       if (transitionLength > 1)
         transitionLength *= 0.85;
@@ -664,6 +655,16 @@ function fitCurveToTangent(
     if (radius < minRadius) radius = minRadius;
     if (radius > 20000) radius = 20000;
     transitionLength = Math.min(transitionLength, 0.8 * radius * deflectionAbs);
+    tangent = tangentLength(radius, transitionLength, deflectionAbs);
+  }
+
+  if (transitionLength < 5) {
+    transitionLength = 0;
+    radius = clamp(
+      Math.min(fittedRadius, targetTangent / Math.tan(deflectionAbs / 2)),
+      minRadius,
+      20000,
+    );
     tangent = tangentLength(radius, transitionLength, deflectionAbs);
   }
 
@@ -691,7 +692,7 @@ function fitCurveToActualTangent(
   let tangent = actualTangentLength(radius, transitionLength, deflection, isRight)
     ?? tangentLength(radius, transitionLength, deflectionAbs);
 
-  for (let iteration = 0; iteration < 80 && Math.abs(tangent - targetTangent) > 0.02; iteration++) {
+  for (let iteration = 0; iteration < 80 && Math.abs(tangent - targetTangent) > 0.001; iteration++) {
     if (tangent > targetTangent) {
       if (transitionLength > 1)
         transitionLength *= 0.85;
@@ -705,6 +706,17 @@ function fitCurveToActualTangent(
 
     radius = clamp(radius, minRadius, 20000);
     transitionLength = Math.min(transitionLength, 0.8 * radius * deflectionAbs);
+    tangent = actualTangentLength(radius, transitionLength, deflection, isRight)
+      ?? tangentLength(radius, transitionLength, deflectionAbs);
+  }
+
+  if (transitionLength < 5) {
+    transitionLength = 0;
+    radius = clamp(
+      Math.min(fittedRadius, targetTangent / Math.tan(deflectionAbs / 2)),
+      minRadius,
+      20000,
+    );
     tangent = actualTangentLength(radius, transitionLength, deflection, isRight)
       ?? tangentLength(radius, transitionLength, deflectionAbs);
   }
@@ -770,6 +782,90 @@ function createCircularTrack(
 function roundNumber(value: number, digits: number) {
   const scale = 10 ** digits;
   return Math.round(value * scale) / scale;
+}
+
+type EditableTransitionTrack = SerializableTrack & {
+  endPosition: [number, number, number];
+  endRotationY: number;
+  beginCurvature: number;
+  endCurvature: number;
+  curveDirection: boolean;
+  transitionCurves: {
+    position: [number, number, number];
+    rotationY: number;
+    curvature: number;
+  }[];
+};
+
+function extendTransitionTrack(
+  track: EditableTransitionTrack,
+  side: 'start' | 'end',
+  extraLength: number,
+) {
+  if (extraLength <= 1e-6 || !track.curveDirection) return;
+  const oldLength = track.length;
+  const beginCurvature = track.beginCurvature;
+  const endCurvature = track.endCurvature;
+  const newLength = oldLength + extraLength;
+  let newPosition: [number, number, number] = [...track.position];
+
+  if (side === 'start') {
+    const direction = new THREE.Vector3(1, 0, 0)
+      .applyEuler(new THREE.Euler(0, track.rotationY));
+    newPosition = [
+      track.position[0] - direction.x * extraLength,
+      track.position[1] - direction.y * extraLength,
+      track.position[2] - direction.z * extraLength,
+    ];
+  }
+
+  const count = Math.max(2, Math.round(newLength));
+  const segmentLength = newLength / count;
+  const position = new THREE.Vector3();
+  let rotationY = 0;
+  const transitionCurves: EditableTransitionTrack['transitionCurves'] = [];
+  const curvatureAt = (distance: number) => {
+    if (side === 'start') {
+      if (distance <= extraLength) return 0;
+      const progress = Math.min(1, (distance - extraLength) / oldLength);
+      return beginCurvature + (endCurvature - beginCurvature) * progress;
+    }
+    if (distance >= oldLength) return 0;
+    const progress = Math.max(0, distance / oldLength);
+    return beginCurvature + (endCurvature - beginCurvature) * progress;
+  };
+
+  for (let index = 0; index < count; index++) {
+    const distance = (index + 0.5) * segmentLength;
+    const curvature = curvatureAt(distance);
+    transitionCurves.push({
+      position: [position.x, position.y, position.z],
+      rotationY,
+      curvature,
+    });
+    if (Math.abs(curvature) < 1e-12) {
+      position.add(
+        new THREE.Vector3(1, 0, 0)
+          .applyEuler(new THREE.Euler(0, rotationY))
+          .multiplyScalar(segmentLength),
+      );
+    } else {
+      const radius = 1 / curvature;
+      position.add(
+        new THREE.Vector3(0, 0, radius)
+          .applyEuler(new THREE.Euler(0, rotationY))
+          .add(new THREE.Vector3(0, 0, -radius)
+            .applyEuler(new THREE.Euler(0, segmentLength / -radius + rotationY))),
+      );
+      rotationY += segmentLength / radius;
+    }
+  }
+
+  track.position = newPosition;
+  track.length = newLength;
+  track.transitionCurves = transitionCurves;
+  track.endPosition = [position.x, position.y, position.z];
+  track.endRotationY = rotationY;
 }
 
 function roundTrack(track: SerializableTrack): SerializableTrack {
@@ -884,7 +980,18 @@ function createCurveToTransition(
   } as TransitionCurve) as SerializableTrack;
 }
 
-function fitLines(points: Vec2[], kinematics: Kinematics, intervals: CurveInterval[], closed: boolean) {
+type AlignmentEdgeDirections = {
+  start?: Vec2;
+  end?: Vec2;
+};
+
+function fitLines(
+  points: Vec2[],
+  kinematics: Kinematics,
+  intervals: CurveInterval[],
+  closed: boolean,
+  edgeDirections?: AlignmentEdgeDirections,
+) {
   const lines: (Line | null)[] = [];
   const spans: Vec2[][] = [];
 
@@ -898,6 +1005,7 @@ function fitLines(points: Vec2[], kinematics: Kinematics, intervals: CurveInterv
   if (closed && 1 < spans.length) {
     const combined = [...spans[spans.length - 1], ...spans[0]];
     const line = fitLine(combined);
+    if (line) line.point = { ...points[0] };
     lines.push(line);
     for (let index = 1; index < spans.length - 1; index++)
       lines.push(fitLine(spans[index]));
@@ -905,9 +1013,33 @@ function fitLines(points: Vec2[], kinematics: Kinematics, intervals: CurveInterv
     return lines;
   }
 
+  if (!closed && spans.length === 1) {
+    const start = points[0];
+    const end = points[points.length - 1];
+    const difference = sub(end, start);
+    const line = 1e-6 < length(difference)
+      ? { point: { ...start }, dir: normalize(difference) }
+      : lineFromHeading(start, kinematics.headings[0]);
+    lines.push(line);
+    return lines;
+  }
+
   spans.forEach((span, index) => {
+    if (index === 0 && edgeDirections?.start) {
+      lines.push(lineFromHeading(points[0], directionToHeading(edgeDirections.start)));
+      return;
+    }
+    if (index === spans.length - 1 && edgeDirections?.end) {
+      lines.push(lineFromHeading(
+        points[points.length - 1],
+        directionToHeading(edgeDirections.end),
+      ));
+      return;
+    }
     const line = fitLine(span);
     if (line) {
+      if (index === 0) line.point = { ...points[0] };
+      if (index === spans.length - 1) line.point = { ...points[points.length - 1] };
       lines.push(line);
       return;
     }
@@ -917,8 +1049,12 @@ function fitLines(points: Vec2[], kinematics: Kinematics, intervals: CurveInterv
     const midpointIndex = Math.max(0, Math.min(points.length - 1, Math.round((spanStart + spanEnd) / 2)));
     const start = points[spanStart] ?? points[midpointIndex];
     const end = points[spanEnd] ?? start;
-    const midpoint = lerp(start, end, 0.5);
-    lines.push(lineFromHeading(midpoint, kinematics.headings[midpointIndex]));
+    if (index === 0)
+      lines.push(lineFromHeading(start, kinematics.headings[spanStart]));
+    else if (index === spans.length - 1)
+      lines.push(lineFromHeading(end, kinematics.headings[spanEnd]));
+    else
+      lines.push(lineFromHeading(lerp(start, end, 0.5), kinematics.headings[midpointIndex]));
   });
 
   return lines;
@@ -929,11 +1065,12 @@ function removeUnusableIntervals(
   kinematics: Kinematics,
   intervals: CurveInterval[],
   closed: boolean,
+  edgeDirections?: AlignmentEdgeDirections,
 ) {
-  let current = [...intervals];
+  const current = [...intervals];
 
   for (let attempt = 0; attempt < intervals.length + 4; attempt++) {
-    const lines = fitLines(points, kinematics, current, closed);
+    const lines = fitLines(points, kinematics, current, closed, edgeDirections);
     let badIndex = -1;
 
     for (let index = 0; index < current.length; index++) {
@@ -1016,8 +1153,9 @@ function buildPlansForIntervals(
   closed: boolean,
   minCurveArcLength: number,
   options: Required<Pick<LineAlignmentOptions, "designSpeedKmh" | "gaugeMm" | "minCurveRadius" | "closed">>,
+  edgeDirections?: AlignmentEdgeDirections,
 ) {
-  let lines = fitLines(points, kinematics, intervals, closed) as Line[];
+  let lines = fitLines(points, kinematics, intervals, closed, edgeDirections) as Line[];
   let built = buildCurvePlans(points, kinematics, intervals, lines, options);
 
   for (let attempt = 0; attempt < intervals.length + 4; attempt++) {
@@ -1031,7 +1169,7 @@ function buildPlansForIntervals(
     if (!intervals.length)
       return { lines: [] as Line[], plans: [] as CurvePlan[] };
 
-    lines = fitLines(points, kinematics, intervals, closed) as Line[];
+    lines = fitLines(points, kinematics, intervals, closed, edgeDirections) as Line[];
     built = buildCurvePlans(points, kinematics, intervals, lines, options);
   }
 
@@ -1065,7 +1203,21 @@ function computeLineDistances(
   return lineDistances;
 }
 
-function applyTangentLimits(
+function refreshPlanTangents(plans: CurvePlan[]) {
+  plans.forEach(plan => {
+    const actual = actualTangentLength(
+      plan.radius,
+      plan.transitionLength,
+      plan.deflection,
+      plan.isRight,
+    );
+    if (actual !== null) plan.tangentLength = actual;
+    plan.ts = sub(plan.pi, mul(plan.lineIn.dir, plan.tangentLength));
+    plan.st = add(plan.pi, mul(plan.lineOut.dir, plan.tangentLength));
+  });
+}
+
+function absorbSmallStraightGaps(
   plans: CurvePlan[],
   lines: Line[],
   startPoint: Vec2,
@@ -1073,15 +1225,99 @@ function applyTangentLimits(
   closed: boolean,
   options: Required<Pick<LineAlignmentOptions, "designSpeedKmh" | "gaugeMm" | "minCurveRadius">>,
 ) {
+  if (!plans.length || !lines.length) return;
+
+  const getGaps = () => {
+    const gaps: number[] = [];
+    const startProjection = projectPointOntoLine(startPoint, lines[0]);
+    gaps.push(dot(sub(plans[0].ts, startProjection), lines[0].dir));
+    for (let index = 1; index < plans.length; index++)
+      gaps.push(dot(sub(plans[index].ts, plans[index - 1].st), lines[index].dir));
+    const lastLine = lines[Math.min(lines.length - 1, plans.length)];
+    const endProjection = closed
+      ? projectPointOntoLine(startPoint, lastLine)
+      : projectPointOntoLine(endPoint, lastLine);
+    gaps.push(dot(
+      sub(endProjection, plans[plans.length - 1].st),
+      lastLine.dir,
+    ));
+    return gaps;
+  };
+
+  const increaseTangent = (plan: CurvePlan, delta: number) => {
+    const solved = fitCurveToActualTangent(
+      plan.fittedRadius,
+      options.designSpeedKmh,
+      options.gaugeMm,
+      plan.deflection,
+      plan.isRight,
+      plan.tangentLength + delta,
+      options.minCurveRadius,
+    );
+    if (!solved) return;
+    plan.radius = solved.radius;
+    plan.transitionLength = solved.transitionLength;
+    plan.tangentLength = solved.tangent;
+  };
+
+  for (let iteration = 0; iteration < 200; iteration++) {
+    const gaps = getGaps();
+    const gapIndex = gaps.findIndex(gap => 1e-4 < gap && gap < 1);
+    if (gapIndex === -1) break;
+    const gap = gaps[gapIndex];
+    const candidates: number[] = [];
+    if (gapIndex < plans.length) candidates.push(gapIndex);
+    if (0 < gapIndex) candidates.push(gapIndex - 1);
+
+    let selectedPlan = -1;
+    let selectedDelta = 0;
+    candidates.forEach(planIndex => {
+      const otherGapIndex = planIndex === gapIndex ? gapIndex + 1 : gapIndex - 1;
+      const otherGap = gaps[otherGapIndex] ?? 0;
+      const delta = Math.max(0, Math.min(gap, otherGap));
+      if (selectedDelta < delta) {
+        selectedDelta = delta;
+        selectedPlan = planIndex;
+      }
+    });
+    if (selectedPlan === -1 || selectedDelta < 1e-4) {
+      // Consume what we can even when the neighboring gap is small.
+      const planIndex = candidates[0];
+      const otherGapIndex = planIndex === gapIndex ? gapIndex + 1 : gapIndex - 1;
+      const otherGap = gaps[otherGapIndex] ?? 0;
+      selectedPlan = planIndex;
+      selectedDelta = Math.max(1e-4, Math.min(gap, Math.max(0, otherGap)));
+    }
+    increaseTangent(plans[selectedPlan], selectedDelta);
+    refreshPlanTangents(plans);
+  }
+}
+
+function applyTangentLimits(
+  plans: CurvePlan[],
+  lines: Line[],
+  startPoint: Vec2,
+  endPoint: Vec2,
+  closed: boolean,
+  options: Required<Pick<LineAlignmentOptions, "designSpeedKmh" | "gaugeMm" | "minCurveRadius">> & {
+    minStartStraightLength?: number;
+    minEndStraightLength?: number;
+  },
+) {
   if (plans.length === 0) return;
 
   const lineDistances = computeLineDistances(plans, lines, startPoint, endPoint, closed);
+  const startMargin = options.minStartStraightLength ?? 0;
+  const endMargin = options.minEndStraightLength ?? 0;
 
   plans.forEach((plan, index) => {
-    const left = lineDistances[index];
-    const right = lineDistances[index + 1];
+    let left = lineDistances[index];
+    let right = lineDistances[index + 1];
+    if (index === 0 && 0 < startMargin) left = Math.max(0, left - startMargin);
+    if (index === plans.length - 1 && 0 < endMargin)
+      right = Math.max(0, right - endMargin);
     const edge = index === 0 || index === plans.length - 1;
-    const limit = Math.min(left, right) * (edge ? 0.9 : 0.49);
+    const limit = Math.min(left, right) * (edge ? 0.98 : 0.49);
     const solved = solveCurve(
       plan.fittedRadius,
       options.designSpeedKmh,
@@ -1143,13 +1379,16 @@ function applyTangentLimits(
     }
 
     if (plans.length > 0) {
-      if (plans[0].tangentLength > lineDistances[0] * 0.9) {
+      const firstLimit = 0 < startMargin
+        ? Math.max(0, lineDistances[0] - startMargin)
+        : lineDistances[0] * 0.98;
+      if (plans[0].tangentLength > firstLimit) {
         const solved = fitCurveToTangent(
           plans[0].fittedRadius,
           options.designSpeedKmh,
           options.gaugeMm,
           plans[0].deflection,
-          lineDistances[0] * 0.9,
+          firstLimit,
           options.minCurveRadius,
         );
         if (solved) {
@@ -1160,13 +1399,16 @@ function applyTangentLimits(
       }
 
       const lastIndex = plans.length - 1;
-      if (plans[lastIndex].tangentLength > lineDistances[lastIndex + 1] * 0.9) {
+      const lastLimit = 0 < endMargin
+        ? Math.max(0, lineDistances[lastIndex + 1] - endMargin)
+        : lineDistances[lastIndex + 1] * 0.98;
+      if (plans[lastIndex].tangentLength > lastLimit) {
         const solved = fitCurveToTangent(
           plans[lastIndex].fittedRadius,
           options.designSpeedKmh,
           options.gaugeMm,
           plans[lastIndex].deflection,
-          lineDistances[lastIndex + 1] * 0.9,
+          lastLimit,
           options.minCurveRadius,
         );
         if (solved) {
@@ -1241,14 +1483,17 @@ function applyTangentLimits(
     }
 
     if (plans.length > 0) {
-      if (plans[0].tangentLength > lineDistances[0] * 0.9) {
+      const firstLimit = 0 < startMargin
+        ? Math.max(0, lineDistances[0] - startMargin)
+        : lineDistances[0] * 0.98;
+      if (plans[0].tangentLength > firstLimit) {
         const solved = fitCurveToActualTangent(
           plans[0].fittedRadius,
           options.designSpeedKmh,
           options.gaugeMm,
           plans[0].deflection,
           plans[0].isRight,
-          lineDistances[0] * 0.9,
+          firstLimit,
           options.minCurveRadius,
         );
         if (solved) {
@@ -1260,14 +1505,17 @@ function applyTangentLimits(
       }
 
       const lastIndex = plans.length - 1;
-      if (plans[lastIndex].tangentLength > lineDistances[lastIndex + 1] * 0.9) {
+      const lastLimit = 0 < endMargin
+        ? Math.max(0, lineDistances[lastIndex + 1] - endMargin)
+        : lineDistances[lastIndex + 1] * 0.98;
+      if (plans[lastIndex].tangentLength > lastLimit) {
         const solved = fitCurveToActualTangent(
           plans[lastIndex].fittedRadius,
           options.designSpeedKmh,
           options.gaugeMm,
           plans[lastIndex].deflection,
           plans[lastIndex].isRight,
-          lineDistances[lastIndex + 1] * 0.9,
+          lastLimit,
           options.minCurveRadius,
         );
         if (solved) {
@@ -1284,202 +1532,6 @@ function applyTangentLimits(
   }
 }
 
-function integrateCurvatureProfile(
-  trackLength: number,
-  transitionLength: number,
-  curvature: number,
-  step = 5,
-) {
-  const count = Math.max(2, Math.ceil(trackLength / step));
-  const segmentLength = trackLength / count;
-  const position = new THREE.Vector3();
-  let rotationY = 0;
-  const transitionCurves: {
-    position: [number, number, number];
-    rotationY: number;
-    curvature: number;
-  }[] = [];
-
-  for (let index = 0; index < count; index++) {
-    const length = (index + 0.5) * segmentLength;
-    let segmentCurvature: number;
-
-    if (length <= transitionLength)
-      segmentCurvature = curvature * length / transitionLength;
-    else if (trackLength - transitionLength <= length)
-      segmentCurvature = curvature * (trackLength - length) / transitionLength;
-    else
-      segmentCurvature = curvature;
-
-    transitionCurves.push({
-      position: [position.x, position.y, position.z],
-      rotationY,
-      curvature: segmentCurvature,
-    });
-
-    if (Math.abs(segmentCurvature) < 1e-9) {
-      position.add(
-        new THREE.Vector3(1, 0, 0)
-          .applyEuler(new THREE.Euler(0, rotationY))
-          .multiplyScalar(segmentLength),
-      );
-    } else {
-      const radius = 1 / segmentCurvature;
-      position.add(
-        new THREE.Vector3(0, 0, radius)
-          .applyEuler(new THREE.Euler(0, rotationY))
-          .add(new THREE.Vector3(0, 0, -radius)
-            .applyEuler(new THREE.Euler(0, segmentLength / -radius + rotationY))),
-      );
-      rotationY += segmentLength / -radius;
-    }
-  }
-
-  return {
-    transitionCurves,
-    endPosition: position,
-    endRotationY: rotationY,
-  };
-}
-
-function createCurveTrackFromInterval(
-  points: Vec2[],
-  kinematics: Kinematics,
-  interval: CurveInterval,
-  options: LineAlignmentOptions,
-) {
-  const startPoint = points[interval.start];
-  const startHeading = kinematics.headings[interval.start];
-  const trackLength = kinematics.distances[interval.end] - kinematics.distances[interval.start];
-
-  if (trackLength <= 0.01) return null;
-
-  const cos = Math.cos(startHeading);
-  const sin = Math.sin(startHeading);
-  const transitionCurves = [];
-
-  for (let index = interval.start; index < interval.end; index++) {
-    const dx = points[index].x - startPoint.x;
-    const dz = points[index].z - startPoint.z;
-    const localX = dx * cos - dz * sin;
-    const localZ = dx * sin + dz * cos;
-    const nextIndex = index + 1;
-    const segmentLength = kinematics.distances[nextIndex] - kinematics.distances[index];
-
-    transitionCurves.push({
-      position: [localX, 0, localZ] as [number, number, number],
-      rotationY: kinematics.headings[index] - startHeading,
-      curvature: 0 < segmentLength
-        ? (kinematics.headings[nextIndex] - kinematics.headings[index]) / segmentLength
-        : kinematics.curvatures[index],
-    });
-  }
-
-  const endDx = points[interval.end].x - startPoint.x;
-  const endDz = points[interval.end].z - startPoint.z;
-  const endPosition: [number, number, number] = [
-    endDx * cos - endDz * sin,
-    0,
-    endDx * sin + endDz * cos,
-  ];
-  const endRotationY = kinematics.headings[interval.end] - startHeading;
-  const last = transitionCurves[transitionCurves.length - 1];
-  const track: SerializableTransitionCurve = {
-    position: [startPoint.x, 0, startPoint.z],
-    rotationY: startHeading,
-    length: trackLength,
-    radius: 0,
-    gradients: { 0: 0 },
-    idOfTrackOrSwitchConnectedFromStart: "",
-    idOfTrackOrSwitchConnectedFromEnd: "",
-    connectedFromStartIsTrack: true,
-    connectedFromEndIsTrack: true,
-    connectedFromStartIsToEnd: false,
-    connectedFromEndIsToEnd: false,
-    beginCant: 0,
-    endCant: 0,
-    trackModels: options.trackModels,
-    beginCurvature: transitionCurves[0]?.curvature ?? 0,
-    endCurvature: last?.curvature ?? 0,
-    endPosition,
-    endRotationY,
-    transitionCurves,
-    curveDirection: true,
-  };
-
-  return {
-    track,
-    endPoint: points[interval.end],
-    endHeading: kinematics.headings[interval.end],
-  };
-}
-
-function createAlignmentTracksV2(
-  points: Vec2[],
-  kinematics: Kinematics,
-  intervals: CurveInterval[],
-  options: LineAlignmentOptions,
-): LineAlignmentResult {
-  const tracks: { [trackId: string]: SerializableTrack } = {};
-  const trackIds: string[] = [];
-  let previousId = "";
-
-  const addTrack = (track: SerializableTrack) => {
-    const trackId = `${options.idPrefix}-track-${trackIds.length}`;
-    const storedTrack = roundTrack(track);
-    if (previousId)
-      connectTwoTracks(tracks[previousId], previousId, true, storedTrack, trackId, false);
-    tracks[trackId] = storedTrack;
-    trackIds.push(trackId);
-    previousId = trackId;
-    return storedTrack;
-  };
-
-  let currentPoint = points[0];
-
-  for (let index = 0; index <= intervals.length; index++) {
-    const spanStart = index === 0 ? 0 : intervals[index - 1].end;
-    const spanEnd = index === intervals.length ? points.length - 1 : intervals[index].start;
-
-    if (spanStart < spanEnd) {
-      const target = points[spanEnd];
-      const difference = sub(target, currentPoint);
-      const trackLength = length(difference);
-
-      if (0.01 < trackLength) {
-        const direction = normalize(difference);
-        const storedTrack = addTrack(createStraightTrack(currentPoint, direction, trackLength, options.trackModels));
-        const straightEnd = getTrackEnd(storedTrack);
-        currentPoint = straightEnd.position;
-      }
-    }
-
-    if (index === intervals.length) break;
-
-    const curve = createCurveTrackFromInterval(
-      points,
-      kinematics,
-      intervals[index],
-      options,
-    );
-
-    if (!curve) continue;
-
-    const storedTrack = addTrack(curve.track);
-    const curveEnd = getTrackEnd(storedTrack);
-    currentPoint = curveEnd.position;
-  }
-
-  if (options.closed && 1 < trackIds.length)
-    connectTwoTracks(tracks[trackIds[trackIds.length - 1]], trackIds[trackIds.length - 1], true, tracks[trackIds[0]], trackIds[0], false);
-
-  return {
-    tracks,
-    trackIds,
-    curveCount: intervals.length,
-  };
-}
-
 export function createAlignmentFromLineString(
   coordinates: Position[],
   options: LineAlignmentOptions,
@@ -1492,7 +1544,7 @@ export function createAlignmentFromLineString(
   const closed = options.closed ?? false;
 
   const projected = projectPolyline(coordinates, options.originCoordinate);
-  let points = smoothResampledPoints(resamplePolyline(projected, interval), interval);
+  let points = resamplePolyline(projected, interval);
   if (points.length < 2) return { tracks: {}, trackIds: [], curveCount: 0 };
 
   let kinematics = computeKinematics(points, interval);
@@ -1520,11 +1572,396 @@ export function createAlignmentFromLineString(
     );
   }
 
-    intervals = intervals.filter(interval => {
+  intervals = intervals.filter(interval => {
     const trackLength = kinematics.distances[interval.end] - kinematics.distances[interval.start];
     const deflection = Math.abs(kinematics.headings[interval.end] - kinematics.headings[interval.start]);
     return minCurveLength <= trackLength && 0.5 * PI / 180 < deflection;
   });
 
-  return createAlignmentTracksV2(points, kinematics, intervals, options);
+  const trimStart = 0;
+  if (0 < trimStart && intervals.length) {
+    const minimumDistance = kinematics.distances[0] + trimStart;
+    const interval = intervals[0];
+    if (kinematics.distances[interval.start] < minimumDistance) {
+      let start = interval.start;
+      while (start < interval.end && kinematics.distances[start] < minimumDistance)
+        start++;
+      interval.start = start;
+    }
+    if (interval.end <= interval.start) intervals.shift();
+  }
+  const trimEnd = 0;
+  if (0 < trimEnd && intervals.length) {
+    const last = intervals[intervals.length - 1];
+    const endDistance = kinematics.distances[kinematics.distances.length - 1];
+    const maximumDistance = endDistance - trimEnd;
+    if (maximumDistance < kinematics.distances[last.end]) {
+      let end = last.end;
+      while (last.start < end && maximumDistance < kinematics.distances[end])
+        end--;
+      last.end = end;
+    }
+    if (last.end <= last.start) intervals.pop();
+  }
+
+  const edgeDirections: AlignmentEdgeDirections = {};
+  if (options.forcedStartDirection) {
+    const direction = normalize(options.forcedStartDirection);
+    if (1e-6 < length(direction)) edgeDirections.start = direction;
+  } else if (!closed && 0 < (options.minStartStraightLength ?? 0)) {
+    const margin = options.minStartStraightLength!;
+    let index = 0;
+    while (index + 1 < points.length && kinematics.distances[index] < margin) index++;
+    if (0 < index) {
+      const direction = normalize(sub(points[index], points[0]));
+      if (1e-6 < length(direction)) edgeDirections.start = direction;
+    }
+  }
+  if (options.forcedEndDirection) {
+    const direction = normalize(options.forcedEndDirection);
+    if (1e-6 < length(direction)) edgeDirections.end = direction;
+  } else if (!closed && 0 < (options.minEndStraightLength ?? 0)) {
+    const margin = options.minEndStraightLength!;
+    const endDistance = kinematics.distances[kinematics.distances.length - 1];
+    let index = points.length - 1;
+    while (0 < index && endDistance - kinematics.distances[index] < margin) index--;
+    if (index < points.length - 1) {
+      const direction = normalize(sub(points[points.length - 1], points[index]));
+      if (1e-6 < length(direction)) edgeDirections.end = direction;
+    }
+  }
+  intervals = removeUnusableIntervals(
+    points,
+    kinematics,
+    intervals,
+    closed,
+    edgeDirections,
+  );
+
+  const minCurveArcLength = options.minCurveArcLength ?? 20;
+  const startPoint = points[0];
+  const endPoint = closed ? startPoint : points[points.length - 1];
+  const planOptions = {
+    designSpeedKmh: options.designSpeedKmh,
+    gaugeMm: options.gaugeMm,
+    minCurveRadius,
+    closed,
+    minStartStraightLength: options.minStartStraightLength,
+    minEndStraightLength: options.minEndStraightLength,
+  };
+
+  let built = buildPlansForIntervals(
+    points,
+    kinematics,
+    intervals,
+    closed,
+    minCurveArcLength,
+    planOptions,
+    edgeDirections,
+  );
+
+  let lines = built.lines;
+  let finalPlans = built.plans;
+
+  for (let attempt = 0; attempt < intervals.length + 4 && finalPlans.length; attempt++) {
+    if (closed && lines.length) lines[lines.length - 1] = lines[0];
+
+    applyTangentLimits(finalPlans, lines, startPoint, endPoint, closed, planOptions);
+
+    const lineDistances = computeLineDistances(finalPlans, lines, startPoint, endPoint, closed);
+    let removeIndex = -1;
+
+    if (!closed && finalPlans.length) {
+      const startProjection = projectPointOntoLine(startPoint, lines[0]);
+      const firstOffset = dot(sub(finalPlans[0].ts, startProjection), lines[0].dir);
+      if (firstOffset < -0.5) {
+        removeIndex = 0;
+      } else {
+        const lastIndex = finalPlans.length - 1;
+        const endProjection = projectPointOntoLine(endPoint, lines[lastIndex + 1]);
+        const lastOffset = dot(
+          sub(endProjection, finalPlans[lastIndex].st),
+          lines[lastIndex + 1].dir,
+        );
+        if (lastOffset < -0.5) removeIndex = lastIndex;
+      }
+    }
+
+    for (let index = 1; removeIndex === -1 && index < finalPlans.length; index++) {
+      const available = lineDistances[index];
+      const total = finalPlans[index - 1].tangentLength + finalPlans[index].tangentLength;
+
+      if (available < 2 || total > available + 0.1) {
+        const leftArc = Math.abs(finalPlans[index - 1].deflection) * finalPlans[index - 1].fittedRadius;
+        const rightArc = Math.abs(finalPlans[index].deflection) * finalPlans[index].fittedRadius;
+        removeIndex = leftArc <= rightArc ? index - 1 : index;
+        break;
+      }
+    }
+
+    if (removeIndex === -1) {
+      removeIndex = finalPlans.findIndex(plan =>
+        plan.transitionLength === 0
+        && Math.abs(plan.deflection) * plan.radius < 1
+      );
+    }
+
+    if (removeIndex === -1) break;
+
+    intervals.splice(removeIndex, 1);
+    if (!intervals.length) {
+      finalPlans = [];
+      lines = [];
+      break;
+    }
+
+    built = buildPlansForIntervals(
+      points,
+      kinematics,
+      intervals,
+      closed,
+      minCurveArcLength,
+      planOptions,
+      edgeDirections,
+    );
+    lines = built.lines;
+    finalPlans = built.plans;
+  }
+
+  absorbSmallStraightGaps(
+    finalPlans,
+    lines,
+    startPoint,
+    endPoint,
+    closed,
+    planOptions,
+  );
+
+  const tracks: { [trackId: string]: SerializableTrack } = {};
+  const trackIds: string[] = [];
+  let previousId = "";
+
+  const addTrack = (track: SerializableTrack) => {
+    const trackId = `${options.idPrefix}-track-${trackIds.length}`;
+    const storedTrack = roundTrack(track);
+    if (previousId)
+      connectTwoTracks(tracks[previousId], previousId, true, storedTrack, trackId, false);
+    tracks[trackId] = storedTrack;
+    trackIds.push(trackId);
+    previousId = trackId;
+    return storedTrack;
+  };
+
+  if (finalPlans.length === 0) {
+    const direction = normalize(sub(endPoint, startPoint));
+    const trackLength = distance(startPoint, endPoint);
+    if (trackLength > 0.01)
+      addTrack(createStraightTrack(startPoint, direction, trackLength, options.trackModels));
+  } else {
+    const startProjection = projectPointOntoLine(startPoint, lines[0]);
+    const firstStraightLength = dot(sub(finalPlans[0].ts, startProjection), lines[0].dir);
+    if (firstStraightLength > 0.01)
+      addTrack(createStraightTrack(
+        startProjection,
+        lines[0].dir,
+        firstStraightLength,
+        options.trackModels,
+      ));
+
+    let lastTransitionEnd = {
+      position: finalPlans[0].st,
+      heading: directionToHeading(finalPlans[0].lineIn.dir),
+    };
+
+    finalPlans.forEach((plan, index) => {
+      const cantMagnitude = calculateCantAngle(
+        options.designSpeedKmh,
+        plan.radius,
+        options.gaugeMm,
+      );
+      const cant = plan.isRight ? cantMagnitude : -cantMagnitude;
+
+      let curveStart = {
+        position: plan.ts,
+        heading: directionToHeading(plan.lineIn.dir),
+      };
+
+      if (0.01 < plan.transitionLength) {
+        const transition1: SerializableTrack = {
+          ...createTransitionToCurve(
+            plan.ts,
+            curveStart.heading,
+            plan.transitionLength,
+            plan.radius,
+            plan.isRight,
+            options.trackModels,
+          ),
+          beginCant: 0,
+          endCant: cant,
+        };
+        addTrack(transition1);
+        curveStart = getTrackEnd(tracks[trackIds[trackIds.length - 1]]);
+      }
+
+      const circularAngle = Math.abs(plan.deflection) - plan.transitionLength / plan.radius;
+      const circularLength = plan.radius * circularAngle;
+      if (1 <= circularLength) {
+        const circularRadius = plan.isRight ? plan.radius : -plan.radius;
+        const circular: SerializableTrack = {
+          ...createCircularTrack(
+            curveStart.position,
+            curveStart.heading,
+            circularLength,
+            circularRadius,
+            options.trackModels,
+          ),
+          beginCant: cant,
+          endCant: cant,
+        };
+        addTrack(circular);
+        curveStart = getTrackEnd(tracks[trackIds[trackIds.length - 1]]);
+      }
+
+      if (0.01 < plan.transitionLength) {
+        const transition2: SerializableTrack = {
+          ...createCurveToTransition(
+            curveStart.position,
+            curveStart.heading,
+            plan.transitionLength,
+            plan.radius,
+            plan.isRight,
+            options.trackModels,
+          ),
+          beginCant: cant,
+          endCant: 0,
+        };
+        addTrack(transition2);
+        curveStart = getTrackEnd(tracks[trackIds[trackIds.length - 1]]);
+      }
+
+      lastTransitionEnd = curveStart;
+
+      if (index < finalPlans.length - 1) {
+        const next = finalPlans[index + 1];
+        const straightLength = dot(sub(next.ts, curveStart.position), lines[index + 1].dir);
+        if (straightLength > 0.01) {
+          const straight = createStraightTrack(
+            curveStart.position,
+            lines[index + 1].dir,
+            straightLength,
+            options.trackModels,
+          );
+          addTrack(straight);
+        }
+      }
+    });
+
+    const endProjection = closed
+      ? projectPointOntoLine(startPoint, lines[lines.length - 1])
+      : projectPointOntoLine(endPoint, lines[lines.length - 1]);
+    const lastStraightLength = dot(
+      sub(endProjection, lastTransitionEnd.position),
+      lines[lines.length - 1].dir,
+    );
+    if (lastStraightLength > 0.01)
+      addTrack(createStraightTrack(
+        lastTransitionEnd.position,
+        lines[lines.length - 1].dir,
+        lastStraightLength,
+        options.trackModels,
+      ));
+  }
+
+  for (let index = 0; index < trackIds.length;) {
+    const trackId = trackIds[index];
+    const track = tracks[trackId];
+    const hasTransitionCurves = Boolean(
+      (track as SerializableTrack & { transitionCurves?: unknown[] }).transitionCurves?.length
+    );
+    if (1 <= track.length || track.radius !== 0 || hasTransitionCurves) {
+      index++;
+      continue;
+    }
+
+    const previousId = 0 < index ? trackIds[index - 1] : '';
+    const nextId = index + 1 < trackIds.length ? trackIds[index + 1] : '';
+    const previous = previousId ? tracks[previousId] : undefined;
+    const next = nextId ? tracks[nextId] : undefined;
+    const previousHasTransition = Boolean(
+      (previous as SerializableTrack & { transitionCurves?: unknown[] } | undefined)
+        ?.transitionCurves?.length
+    );
+    const nextHasTransition = Boolean(
+      (next as SerializableTrack & { transitionCurves?: unknown[] } | undefined)
+        ?.transitionCurves?.length
+    );
+    const previousIsSimple = previous && !previousHasTransition;
+    const nextIsSimple = next && !nextHasTransition;
+
+    if (next && (nextIsSimple || nextHasTransition)) {
+      if (nextHasTransition)
+        extendTransitionTrack(next as EditableTransitionTrack, 'start', track.length);
+      else {
+        next.position = [...track.position];
+        next.length += track.length;
+      }
+      next.idOfTrackOrSwitchConnectedFromStart = track.idOfTrackOrSwitchConnectedFromStart;
+      next.connectedFromStartIsTrack = track.connectedFromStartIsTrack;
+      next.connectedFromStartIsToEnd = track.connectedFromStartIsToEnd;
+      if (previous) {
+        if (previous.idOfTrackOrSwitchConnectedFromStart === trackId)
+          previous.idOfTrackOrSwitchConnectedFromStart = nextId;
+        if (previous.idOfTrackOrSwitchConnectedFromEnd === trackId)
+          previous.idOfTrackOrSwitchConnectedFromEnd = nextId;
+      }
+      delete tracks[trackId];
+      trackIds.splice(index, 1);
+      continue;
+    }
+
+    if (previous && (previousIsSimple || previousHasTransition)) {
+      if (previousHasTransition)
+        extendTransitionTrack(previous as EditableTransitionTrack, 'end', track.length);
+      else
+        previous.length += track.length;
+      previous.idOfTrackOrSwitchConnectedFromEnd = track.idOfTrackOrSwitchConnectedFromEnd;
+      previous.connectedFromEndIsTrack = track.connectedFromEndIsTrack;
+      previous.connectedFromEndIsToEnd = track.connectedFromEndIsToEnd;
+      if (next) {
+        if (next.idOfTrackOrSwitchConnectedFromStart === trackId) {
+          next.idOfTrackOrSwitchConnectedFromStart = previousId;
+          next.connectedFromStartIsTrack = true;
+          next.connectedFromStartIsToEnd = true;
+        }
+        if (next.idOfTrackOrSwitchConnectedFromEnd === trackId)
+          next.idOfTrackOrSwitchConnectedFromEnd = previousId;
+      }
+      delete tracks[trackId];
+      trackIds.splice(index, 1);
+      index = Math.max(0, index - 1);
+      continue;
+    }
+
+    index++;
+  }
+
+  if (closed && 1 < trackIds.length)
+    connectTwoTracks(
+      tracks[trackIds[trackIds.length - 1]],
+      trackIds[trackIds.length - 1],
+      true,
+      tracks[trackIds[0]],
+      trackIds[0],
+      false,
+    );
+
+  const roundedTracks = Object.fromEntries(
+    Object.entries(tracks).map(([trackId, track]) => [trackId, roundTrack(track)]),
+  );
+
+  return {
+    tracks: roundedTracks,
+    trackIds,
+    curveCount: finalPlans.length,
+  };
 }

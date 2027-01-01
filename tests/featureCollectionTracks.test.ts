@@ -20,21 +20,6 @@ type CurvedTrack = SerializableTrack & {
   }[];
 };
 
-function trackPoints(track: CurvedTrack) {
-  const rotation = new THREE.Euler(0, track.rotationY);
-  const position = new THREE.Vector3(...track.position);
-  if (track.transitionCurves) {
-    const points = track.transitionCurves.map(segment =>
-      new THREE.Vector3(...segment.position).applyEuler(rotation).add(position)
-    );
-    if (track.endPosition)
-      points.push(new THREE.Vector3(...track.endPosition).applyEuler(rotation).add(position));
-    return points;
-  }
-  const direction = new THREE.Vector3(1, 0, 0).applyEuler(rotation);
-  return [position, position.clone().add(direction.multiplyScalar(track.length))];
-}
-
 function localCoordinate(x: number, z: number): Position {
   return [
     originCoordinate[0] + x / kx,
@@ -58,11 +43,19 @@ function lineFeature(
 }
 
 function maxAbsCurvature(track: CurvedTrack) {
-  if (!track.transitionCurves) return 0;
-  return track.transitionCurves.reduce(
-    (maximum, segment) => Math.max(maximum, Math.abs(segment.curvature)),
-    0,
-  );
+  let maximum = track.radius !== 0 ? Math.abs(1 / track.radius) : 0;
+  if (track.transitionCurves)
+    maximum = track.transitionCurves.reduce(
+      (value, segment) => Math.max(value, Math.abs(segment.curvature)),
+      maximum,
+    );
+  return maximum;
+}
+
+function trackCurvatures(track: CurvedTrack) {
+  if (track.transitionCurves)
+    return track.transitionCurves.map(segment => segment.curvature);
+  return track.radius !== 0 ? [-1 / track.radius] : [];
 }
 
 describe('createAlignmentFromLineString', () => {
@@ -152,14 +145,76 @@ describe('createAlignmentFromLineString', () => {
     });
 
     const curvatures = (Object.values(result.tracks) as CurvedTrack[])
-      .flatMap(track => track.transitionCurves ?? [])
-      .map(segment => segment.curvature)
+      .flatMap(trackCurvatures)
       .filter(curvature => 1e-9 < Math.abs(curvature));
     expect(curvatures.some(curvature => curvature > 0)).toBe(true);
     expect(curvatures.some(curvature => curvature < 0)).toBe(true);
     const maximumCurvature = Math.max(...curvatures.map(curvature => Math.abs(curvature)));
     expect(1 / maximumCurvature).toBeGreaterThan(radius * 0.9);
     expect(1 / maximumCurvature).toBeLessThan(radius * 1.1);
+  });
+
+  it('sets cant on curve tracks and keeps straight tracks level', () => {
+    const radius = 200;
+    const deflection = 24 * Math.PI / 180;
+    const localPoints: { x: number; z: number }[] = [];
+    for (let distance = 0; distance <= 100; distance += 10)
+      localPoints.push({ x: distance, z: 0 });
+    for (let index = 1; index <= 32; index++) {
+      const angle = deflection * index / 32;
+      const arcStartX = 100;
+      localPoints.push({
+        x: arcStartX + radius * Math.sin(angle),
+        z: radius * (1 - Math.cos(angle)),
+      });
+    }
+    const heading = deflection;
+    let x = 100 + radius * Math.sin(deflection);
+    let z = radius * (1 - Math.cos(deflection));
+    for (let index = 0; index < 10; index++) {
+      x += 10 * Math.cos(heading);
+      z += 10 * Math.sin(heading);
+      localPoints.push({ x, z });
+    }
+
+    const result = createAlignmentFromLineString(
+      localPoints.map(point => relativeCoordinate(point.x, point.z)),
+      {
+        originCoordinate,
+        designSpeedKmh: 90,
+        gaugeMm: 1067,
+        trackModels: [],
+        idPrefix: 'cant',
+        maxCurveRadius: 2500,
+        minCurveRadius: 30,
+        minCurveLength: 10,
+        minCurveArcLength: 5,
+        maxCurveDeflection: 1.0,
+        resampleInterval: 2,
+        closed: false,
+      },
+    );
+
+    const tracks = Object.values(result.tracks) as CurvedTrack[];
+    const curvedTracks = tracks.filter(track =>
+      track.radius !== 0 || Boolean(track.transitionCurves?.length)
+    );
+    expect(curvedTracks.length).toBeGreaterThan(0);
+    expect(curvedTracks.some(track =>
+      Math.abs(track.beginCant) > 1e-4 || Math.abs(track.endCant) > 1e-4
+    )).toBe(true);
+    curvedTracks.forEach(track => {
+      if (track.radius !== 0) {
+        expect(Math.abs(track.beginCant)).toBeGreaterThan(1e-4);
+        expect(track.beginCant).toBeCloseTo(track.endCant, 6);
+      }
+    });
+    tracks.forEach(track => {
+      if (track.radius === 0 && !track.transitionCurves?.length) {
+        expect(track.beginCant).toBe(0);
+        expect(track.endCant).toBe(0);
+      }
+    });
   });
 });
 
@@ -200,13 +255,12 @@ describe('generateTracksFromFeatureCollections', () => {
     Object.values(result.tracks).forEach(rawTrack => {
       const track = rawTrack as CurvedTrack;
       const deserialized = deserialize(trackTypeId, track) as Track;
+      branchCurvature = Math.max(branchCurvature, maxAbsCurvature(track));
       if (track.idOfTrackOrSwitchConnectedFromStart === switchId) {
         toePositions.push(getPosition(deserialized, 0));
-        branchCurvature = Math.max(branchCurvature, maxAbsCurvature(track));
       }
       if (track.idOfTrackOrSwitchConnectedFromEnd === switchId) {
         toePositions.push(getPosition(deserialized, track.length));
-        branchCurvature = Math.max(branchCurvature, maxAbsCurvature(track));
       }
     });
 
@@ -256,19 +310,47 @@ describe('generateTracksFromFeatureCollections', () => {
     );
 
     const [switchId] = Object.keys(result.switches);
+    Object.values(result.tracks).forEach(rawTrack => {
+      const track = rawTrack as CurvedTrack;
+      for (const side of ['start', 'end'] as const) {
+        const isEnd = side === 'end';
+        const cant = isEnd ? track.endCant : track.beginCant;
+        const target = isEnd
+          ? track.idOfTrackOrSwitchConnectedFromEnd
+          : track.idOfTrackOrSwitchConnectedFromStart;
+        if (!target) continue;
+        if (result.switches[target]) {
+          expect(cant).toBe(0);
+          continue;
+        }
+        const other = result.tracks[target] as CurvedTrack | undefined;
+        if (!other) continue;
+        let otherIsEnd: boolean;
+        if (other.idOfTrackOrSwitchConnectedFromStart === '' && other.idOfTrackOrSwitchConnectedFromEnd === '')
+          continue;
+        if (other.idOfTrackOrSwitchConnectedFromStart === Object.keys(result.tracks).find(id => result.tracks[id] === track))
+          otherIsEnd = false;
+        else if (other.idOfTrackOrSwitchConnectedFromEnd === Object.keys(result.tracks).find(id => result.tracks[id] === track))
+          otherIsEnd = true;
+        else
+          otherIsEnd = isEnd ? track.connectedFromEndIsToEnd : track.connectedFromStartIsToEnd;
+        const otherCant = otherIsEnd ? other.endCant : other.beginCant;
+        expect(cant).toBeCloseTo(otherCant, 8);
+      }
+    });
     const outwardDirections: THREE.Vector3[] = [];
     Object.values(result.tracks).forEach(rawTrack => {
       const track = rawTrack as CurvedTrack;
-      const points = trackPoints(track);
-      if (track.idOfTrackOrSwitchConnectedFromStart === switchId
-        && 2 <= points.length) {
-        outwardDirections.push(points[1].clone().sub(points[0]).normalize());
+      const deserialized = deserialize(trackTypeId, track) as Track;
+      if (track.idOfTrackOrSwitchConnectedFromStart === switchId) {
+        const start = getPosition(deserialized, 0);
+        const next = getPosition(deserialized, Math.min(0.01, track.length));
+        outwardDirections.push(next.sub(start).normalize());
       }
-      if (track.idOfTrackOrSwitchConnectedFromEnd === switchId
-        && 2 <= points.length) {
-        outwardDirections.push(
-          points[points.length - 2].clone().sub(points[points.length - 1]).normalize(),
-        );
+      if (track.idOfTrackOrSwitchConnectedFromEnd === switchId) {
+        const end = getPosition(deserialized, track.length);
+        const previous = getPosition(deserialized, Math.max(0, track.length - 0.01));
+        outwardDirections.push(previous.sub(end).normalize());
       }
     });
 

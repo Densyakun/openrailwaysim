@@ -1358,7 +1358,7 @@ export function createSwitchTracks(
     connectedFromStartIsToEnd: false,
     connectedFromEndIsToEnd: false,
     beginCant: mainTrack.beginCant,
-    endCant: mainTrackLength > 0 ? getCant(mainTrack, mainTrackLength) : mainTrack.beginCant,
+    endCant: 0,
     trackModels,
     gradients: { ...mainTrack.gradients },
   };
@@ -1374,7 +1374,7 @@ export function createSwitchTracks(
     connectedFromEndIsTrack: true,
     connectedFromStartIsToEnd: false,
     connectedFromEndIsToEnd: false,
-    beginCant: mainTrackLength > 0 ? getCant(mainTrack, mainTrackLength) : mainTrack.beginCant,
+    beginCant: 0,
     endCant: mainTrack.endCant,
     trackModels,
     gradients: (() => {
@@ -1395,8 +1395,7 @@ export function createSwitchTracks(
 
   // 分岐側の軌道：本線から角度をつけて分岐
   // 勾配に合わせて傾いた平面上に敷設する
-  // 分岐角が大きくなるほどカントが付く（外軌超高）
-  const cantAngle = Math.abs(angle) * direction;
+  // 分岐器の軌道にはカントを付けない
 
   // 分岐側の回転角を計算
   const divergingRotationY = mainRotationY + angle * direction;
@@ -1419,8 +1418,8 @@ export function createSwitchTracks(
     connectedFromEndIsTrack: true,
     connectedFromStartIsToEnd: false,
     connectedFromEndIsToEnd: false,
-    beginCant: cantAngle,
-    endCant: cantAngle,
+    beginCant: 0,
+    endCant: 0,
     trackModels,
     gradients: (() => {
       // 分岐側の勾配：本線の勾配に分岐角の効果を加算

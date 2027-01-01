@@ -65,8 +65,14 @@ declare module "@react-three/fiber" {
   }
 }
 
+type SlopeBlendMaterialRef = THREE.ShaderMaterial & {
+  uLightDir: number[];
+  uAmbientIntensity: number;
+  uDirectionalIntensity: number;
+};
+
 export default function SlopeBlendMaterialComponent() {
-  const ref = useRef<any>(null);
+  const ref = useRef<SlopeBlendMaterialRef>(null);
   const { invalidate } = useThree();
   const [flatTexture, slopeTexture] = useLoader(TextureLoader, [
     "/grass.jpg",

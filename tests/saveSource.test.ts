@@ -111,6 +111,33 @@ describe("resolveSaveSource", () => {
       async source => sources[source],
     )).rejects.toThrow("循環参照");
   });
+
+  it("reports detailed load progress for includes", async () => {
+    const sources: Record<string, unknown> = {
+      "https://example.com/save.json": {
+        includes: ["https://example.com/shared.json"],
+      },
+      "https://example.com/shared.json": {
+        tracks: {},
+      },
+    };
+    const events: string[] = [];
+
+    await resolveSaveSource(
+      "https://example.com/save.json",
+      async source => sources[source],
+      {
+        onProgress: event => events.push(`${event.phase}:${event.depth}:${event.source}`),
+      },
+    );
+
+    expect(events).toContain("start:0:https://example.com/save.json");
+    expect(events).toContain("loaded:0:https://example.com/save.json");
+    expect(events).toContain("include:1:https://example.com/shared.json");
+    expect(events).toContain("loaded:1:https://example.com/shared.json");
+    expect(events).toContain("complete:1:https://example.com/shared.json");
+    expect(events).toContain("complete:0:https://example.com/save.json");
+  });
 });
 
 describe("withoutSharedSaveData", () => {

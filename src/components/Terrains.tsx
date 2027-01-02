@@ -31,6 +31,7 @@ import { Position } from "geojson"
 import { measurePerformance } from "@/lib/client/performance"
 import { useStoreData } from "@/lib/client/useStoreData";
 import { isCameraMoving } from './cameras-and-controls/cameraMotion';
+import { aerialPhotoState } from '@/lib/client/aerialPhoto';
 
 function getTileMatrix(tileX: number, tileY: number, originCoordinate: Position) {
   const coordinate = merc.ll([tileX * 256, tileY * 256], terrainZoom)
@@ -61,51 +62,53 @@ const TERRAIN_BATCH_TILE_SIZE = 6;
 type TerrainBaseEntry = {
   geometry: THREE.BufferGeometry;
   matrix: THREE.Matrix4;
-  chunkKey: string;
 };
 
-const TerrainBaseChunks = memo(function TerrainBaseChunks({
+const TerrainBaseChunk = memo(function TerrainBaseChunk({
   entries,
 }: {
   entries: Map<string, TerrainBaseEntry>;
 }) {
-  const chunks = useMemo(() => {
-    const grouped = new Map<string, THREE.BufferGeometry[]>();
+  const geometry = useMemo(() => measurePerformance("Terrain chunk merge", () => {
+    const geometries: THREE.BufferGeometry[] = [];
     entries.forEach(entry => {
-      const geometry = entry.geometry.clone();
-      geometry.applyMatrix4(entry.matrix);
-      const group = grouped.get(entry.chunkKey);
-      if (group) group.push(geometry);
-      else grouped.set(entry.chunkKey, [geometry]);
+      const cloned = entry.geometry.clone();
+      cloned.applyMatrix4(entry.matrix);
+      geometries.push(cloned);
     });
-
-    const result: THREE.BufferGeometry[] = [];
-    grouped.forEach(geometries => {
-      const merged = geometries.length === 1
-        ? geometries[0]
-        : mergeGeometries(geometries, false);
-      if (merged !== geometries[0]) geometries.forEach(geometry => geometry.dispose());
-      if (merged) result.push(merged);
-    });
-    return result;
-  }, [entries]);
+    if (!geometries.length) return null;
+    const merged = geometries.length === 1
+      ? geometries[0]
+      : mergeGeometries(geometries, false);
+    if (merged !== geometries[0]) geometries.forEach(item => item.dispose());
+    return merged;
+  }), [entries]);
 
   useEffect(() => () => {
-    chunks.forEach(geometry => geometry.dispose());
-  }, [chunks]);
+    geometry?.dispose();
+  }, [geometry]);
 
+  if (!geometry) return null;
+
+  return <mesh
+    geometry={geometry}
+    castShadow
+    receiveShadow
+  >
+    <Suspense fallback={<meshStandardMaterial />}>
+      <SlopeBlendMaterial />
+    </Suspense>
+  </mesh>;
+});
+
+const TerrainBaseChunks = memo(function TerrainBaseChunks({
+  chunks,
+}: {
+  chunks: Map<string, Map<string, TerrainBaseEntry>>;
+}) {
   return <>
-    {chunks.map((geometry, index) =>
-      <mesh
-        key={index}
-        geometry={geometry}
-        castShadow
-        receiveShadow
-      >
-        <Suspense fallback={<meshStandardMaterial />}>
-          <SlopeBlendMaterial />
-        </Suspense>
-      </mesh>
+    {Array.from(chunks.entries()).map(([chunkKey, entries]) =>
+      <TerrainBaseChunk key={chunkKey} entries={entries} />
     )}
   </>;
 });
@@ -125,7 +128,7 @@ function getTerrainLodStep(distance: number, currentStep: number) {
     : Math.max(next, resolve(0.85));
 }
 
-function TerrainTile({
+const TerrainTile = memo(function TerrainTile({
   tileX,
   tileY,
   heightmap,
@@ -148,6 +151,7 @@ function TerrainTile({
   interactive: boolean;
   onBaseGeometryChange: (
     key: string,
+    chunkKey: string,
     entry: TerrainBaseEntry | null,
   ) => void;
 }) {
@@ -181,6 +185,7 @@ function TerrainTile({
 
   useEffect(() => {
     const update = () => {
+      if (isCameraMoving()) return;
       const tileDistance = camera.position.distanceTo(tileCenter);
       const horizontalDistance = Math.hypot(
         camera.position.x - tileCenter.x,
@@ -302,18 +307,19 @@ function TerrainTile({
   useEffect(() => {
     onBaseGeometryChange(
       tileKey,
+      chunkKey,
       shouldBatch && baseGeometry
-        ? { geometry: baseGeometry, matrix: tileMatrix, chunkKey }
+        ? { geometry: baseGeometry, matrix: tileMatrix }
         : null,
     );
-    return () => onBaseGeometryChange(tileKey, null);
+    return () => onBaseGeometryChange(tileKey, chunkKey, null);
   }, [
     onBaseGeometryChange,
     tileKey,
+    chunkKey,
     shouldBatch,
     baseGeometry,
     tileMatrix,
-    chunkKey,
   ]);
 
   if (hidden && !showLodDebug) return null;
@@ -429,7 +435,7 @@ function TerrainTile({
       </Html>
     }
   </FeatureObject>;
-}
+});
 
 export default function Terrains() {
   const terrains = useStoreData("terrains");
@@ -440,9 +446,11 @@ export default function Terrains() {
   const { isVisible } = useSnapshot(terrainsState);
   const { selectedTab } = useSnapshot(guiState);
   const { showTerrains } = useSceneVisibility();
+  const { visible: aerialPhotoVisible } = useSnapshot(aerialPhotoState);
 
-  // 地形タブを開いているときだけ「Visible」設定を使い、それ以外では常に表示する
-  const effectiveVisible = selectedTab === "terrains" ? isVisible : true;
+  // 地形タブを開いてぁE��ときだけ「Visible」設定を使ぁE��それ以外では常に表示する
+  const effectiveVisible = !aerialPhotoVisible
+    && (selectedTab === "terrains" ? isVisible : true);
 
   return <Suspense fallback={null}>
     <TerrainsContent
@@ -474,27 +482,33 @@ function TerrainsContent({
   const { isEditingZone, isEditingTunnel } = useSnapshot(constructionState);
   const isEditing = isEditingZone || isEditingTunnel;
   const stableBrushes = useRef<ConstructionTerrainBrush[]>([]);
-  const [baseEntries, setBaseEntries] = useState(() => new Map<string, TerrainBaseEntry>());
+  const [baseChunks, setBaseChunks] = useState(
+    () => new Map<string, Map<string, TerrainBaseEntry>>(),
+  );
   const handleBaseGeometryChange = React.useCallback((
     key: string,
+    chunkKey: string,
     entry: TerrainBaseEntry | null,
   ) => {
-    setBaseEntries(previous => {
+    setBaseChunks(previous => {
+      const previousChunk = previous.get(chunkKey);
       if (!entry) {
-        if (!previous.has(key)) return previous;
+        if (!previousChunk?.has(key)) return previous;
+        const nextChunk = new Map(previousChunk);
+        nextChunk.delete(key);
         const next = new Map(previous);
-        next.delete(key);
+        if (nextChunk.size) next.set(chunkKey, nextChunk);
+        else next.delete(chunkKey);
         return next;
       }
-      const existing = previous.get(key);
-      if (
-        existing
+      const existing = previousChunk?.get(key);
+      if (existing
         && existing.geometry === entry.geometry
-        && existing.matrix === entry.matrix
-        && existing.chunkKey === entry.chunkKey
-      ) return previous;
+        && existing.matrix === entry.matrix) return previous;
+      const nextChunk = new Map(previousChunk);
+      nextChunk.set(key, entry);
       const next = new Map(previous);
-      next.set(key, entry);
+      next.set(chunkKey, nextChunk);
       return next;
     });
   }, []);
@@ -550,7 +564,7 @@ function TerrainsContent({
 
   return <>
     <group visible={visible}>
-      <TerrainBaseChunks entries={baseEntries} />
+      <TerrainBaseChunks chunks={baseChunks} />
       {Object.keys(terrains).map(tileY_ =>
         <React.Fragment key={tileY_}>
           {Object.keys(terrains[tileY_]).map(tileX_ => {

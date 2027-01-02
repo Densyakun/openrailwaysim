@@ -11,13 +11,25 @@ export type SaveDataWithIncludes = ORSAppSaveDataType & {
 
 export type SaveSourceLoader = (source: string) => Promise<unknown>;
 
+export type SaveSourceProgressEvent = {
+  phase: 'start' | 'loaded' | 'include' | 'complete' | 'error';
+  source: string;
+  depth: number;
+  durationMs?: number;
+  includeCount?: number;
+  keys?: string[];
+  includes?: string[];
+  error?: string;
+};
+
 export type SaveSourceResolveOptions = {
   /**
-   * `includes` の相対パスを解決する関数。
-   * 既定ではHTTP(S) URLとして解決する。
+   * `includes` の相対パスを解決する関数
+   * 既定ではHTTP(S) URLとして解決する
    */
   resolveReference?: (reference: string, base: string) => string;
   maxDepth?: number;
+  onProgress?: (event: SaveSourceProgressEvent) => void;
 };
 
 export type ResolvedSaveSource = {
@@ -160,9 +172,12 @@ export async function resolveSaveSource(
     throw new Error(`includes が循環参照しています: ${source}`);
 
   state.visiting.add(source);
+  const startedAt = Date.now();
+  options.onProgress?.({ phase: 'start', source, depth: state.depth });
 
   try {
     const raw = await loader(source);
+    const loadedAt = Date.now();
 
     if (!isPlainObject(raw))
       throw new Error(`セーブデータの形式が不正です: ${source}`);
@@ -172,12 +187,25 @@ export async function resolveSaveSource(
     const ownData = { ...raw } as SaveDataWithIncludes;
     delete ownData.includes;
     delete (ownData as Record<string, unknown>).include;
+    options.onProgress?.({
+      phase: 'loaded',
+      source,
+      depth: state.depth,
+      durationMs: loadedAt - startedAt,
+      includeCount: rawIncludes.length,
+      keys: Object.keys(raw),
+    });
 
     let baseData = {} as SaveDataWithIncludes;
     const includes: string[] = [];
 
     for (const include of rawIncludes) {
       const resolvedReference = resolveReference(include, source);
+      options.onProgress?.({
+        phase: 'include',
+        source: resolvedReference,
+        depth: state.depth + 1,
+      });
       const child = await resolveSaveSource(
         resolvedReference,
         loader,
@@ -194,11 +222,29 @@ export async function resolveSaveSource(
     if (includes.length)
       data.includes = [...new Set(includes)];
 
+    options.onProgress?.({
+      phase: 'complete',
+      source,
+      depth: state.depth,
+      durationMs: Date.now() - startedAt,
+      includeCount: rawIncludes.length,
+      includes: [...new Set(includes)],
+    });
+
     return {
       data,
       baseData,
       includes: [...new Set(includes)],
     };
+  } catch (error) {
+    options.onProgress?.({
+      phase: 'error',
+      source,
+      depth: state.depth,
+      durationMs: Date.now() - startedAt,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
   } finally {
     state.visiting.delete(source);
   }

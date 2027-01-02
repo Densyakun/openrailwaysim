@@ -5,6 +5,10 @@ import type { ThreeEvent } from '@react-three/fiber';
 export default function BatchedTrackLines({
   points,
   colors,
+  highlightPoints,
+  highlightColors,
+  highlightLineWidth = 6,
+  lineWidth = 1,
   onPointerOver,
   onPointerMove,
   onPointerOut,
@@ -12,6 +16,10 @@ export default function BatchedTrackLines({
 }: {
   points: THREE.Vector3[];
   colors: THREE.Color[];
+  highlightPoints?: THREE.Vector3[];
+  highlightColors?: THREE.Color[];
+  highlightLineWidth?: number;
+  lineWidth?: number;
   onPointerOver?: (event: ThreeEvent<PointerEvent>) => void;
   onPointerMove?: (event: ThreeEvent<PointerEvent>) => void;
   onPointerOut?: (event: ThreeEvent<PointerEvent>) => void;
@@ -20,11 +28,20 @@ export default function BatchedTrackLines({
   if (!points.length) return null;
 
   return <>
+    {highlightPoints && highlightColors && highlightPoints.length > 0 && <Line
+      points={highlightPoints}
+      vertexColors={highlightColors}
+      lineWidth={highlightLineWidth}
+      segments
+      depthWrite={false}
+      renderOrder={0}
+    />}
     <Line
       points={points}
       vertexColors={colors}
-      lineWidth={1}
+      lineWidth={lineWidth}
       segments
+      renderOrder={1}
     />
     <Line
       points={points}

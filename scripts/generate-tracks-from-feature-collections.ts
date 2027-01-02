@@ -8,6 +8,11 @@ import type { HeightmapType } from '../lib/terrain';
 import { getPosition } from '../lib/tracks';
 import type { SerializableTrack } from '../lib/tracks';
 import { fetchSaveSourceJson, isHttpUrl, resolveSaveSource } from '../lib/saveSource';
+import {
+  loadAlignmentAnnotationsFromJson,
+  normalizeAlignmentAnnotations,
+  type AlignmentAnnotation,
+} from '../lib/alignmentAnnotations';
 
 type TerrainMap = {
   [tileY: string]: {
@@ -28,10 +33,30 @@ type SaveData = {
   constructionZones?: unknown;
   tunnels?: unknown;
   terrainCsgCache?: unknown;
+  alignmentAnnotations?: unknown;
   includes?: string[];
 };
 
-const savePath = path.resolve(process.argv[2] ?? '../openrailwaysim-saves/yamanote.json');
+const rawArguments = process.argv.slice(2);
+let saveArgument: string | undefined;
+let annotationsArgument: string | undefined;
+for (let index = 0; index < rawArguments.length; index++) {
+  const argument = rawArguments[index];
+  if (argument.startsWith('--annotations=')) {
+    annotationsArgument = argument.slice('--annotations='.length);
+  } else if (argument === '--annotations') {
+    annotationsArgument = rawArguments[++index];
+  } else if (!saveArgument) {
+    saveArgument = argument;
+  }
+}
+const savePath = path.resolve(saveArgument ?? '../openrailwaysim-saves/yamanote.json');
+let externalAnnotations: AlignmentAnnotation[] | undefined;
+if (annotationsArgument) {
+  externalAnnotations = loadAlignmentAnnotationsFromJson(
+    fs.readFileSync(path.resolve(annotationsArgument), 'utf8'),
+  );
+}
 const terrainCacheDirectory = path.resolve('scripts/.terrain-cache');
 let save: SaveData;
 let originCoordinate: [number, number];
@@ -199,8 +224,13 @@ function writeExternalSaveAssets(saveData: SaveData) {
 async function main() {
   save = await loadResolvedSave();
   originCoordinate = save.originCoordinate;
+  const alignmentAnnotations = externalAnnotations
+    ?? normalizeAlignmentAnnotations(save.alignmentAnnotations);
+  if (alignmentAnnotations.length || externalAnnotations)
+    save.alignmentAnnotations = alignmentAnnotations;
   const planarResult = generateTracksFromFeatureCollections(save.featureCollections, {
     originCoordinate,
+    alignmentAnnotations,
   });
   if (!save.terrains) save.terrains = {};
   const tiles = collectTerrainTiles(planarResult.trackIds, planarResult.tracks);
@@ -215,6 +245,7 @@ async function main() {
   const result = generateTracksFromFeatureCollections(save.featureCollections, {
     originCoordinate,
     terrains: save.terrains,
+    alignmentAnnotations,
   });
 
   save.tracks = result.tracks;
@@ -238,6 +269,7 @@ async function main() {
   );
   console.log(`includes: ${save.includes?.length ?? 0}`);
   console.log(`features: ${result.featureCount}, chains: ${result.chainCount}, closed: ${result.closedChainCount}`);
+  console.log(`alignment annotations: ${alignmentAnnotations.length}`);
   console.log(`tracks: ${result.trackIds.length}, switches: ${result.switchCount}`);
   result.gaugeBoundaries.forEach(boundary => {
     console.log(

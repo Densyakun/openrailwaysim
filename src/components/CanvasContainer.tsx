@@ -6,8 +6,12 @@ import SunAndSky from './SunAndSky'
 import FeatureCollections from './FeatureCollections'
 import Buildings from './Buildings'
 import Tracks from './Tracks'
+import SelectedTrackInfoLabels from './SelectedTrackInfoLabels'
+import AlignmentAnnotationsOverlay from './AlignmentAnnotationsOverlay'
+import LocationMarker from './LocationMarker'
 import Trains from './Trains'
 import Terrains from './Terrains'
+import AerialPhotoLayer from './AerialPhotoLayer'
 import TerrainGenerator from './TerrainGenerator'
 import ConstructionZones from './ConstructionZoneMesh'
 import ConstructionCrossSections from './ConstructionCrossSectionMesh'
@@ -61,10 +65,14 @@ export default function CanvasContainer() {
       ) : (
         <>
           <OsmBBox />
+          <AerialPhotoLayer />
           <OsmPreview />
           <Profiler id="FeatureCollections" onRender={handleProfilerRender}><FeatureCollections /></Profiler>
           <Profiler id="Buildings" onRender={handleProfilerRender}><Buildings /></Profiler>
           <Profiler id="Tracks" onRender={handleProfilerRender}><Tracks /></Profiler>
+          <SelectedTrackInfoLabels />
+          <AlignmentAnnotationsOverlay />
+          <LocationMarker />
           <Profiler id="Trains" onRender={handleProfilerRender}><Trains /></Profiler>
           <Profiler id="ConstructionZones" onRender={handleProfilerRender}><ConstructionZones /></Profiler>
           <Profiler id="ConstructionCrossSections" onRender={handleProfilerRender}><ConstructionCrossSections /></Profiler>

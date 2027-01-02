@@ -16,6 +16,7 @@ import type { BuildingGenerationSettings } from './buildingGenerationSettings';
 import { defaultBuildingGenerationSettings } from './buildingGenerationSettings';
 import type { ProceduralGenerationConfig } from './proceduralRegistry';
 import { defaultProceduralGenerationConfig } from './proceduralRegistry';
+import type { AlignmentAnnotation } from './alignmentAnnotations';
 
 // TODO Pathの親世代のパスに対して子のパスの型推論が正しく行われないのを修正する
 // Prevent infinite recursion in types with circular references by limiting recursion depth
@@ -76,6 +77,7 @@ export type ORSAppDataType = {
   worldModels: { [key: string]: WorldModel };
   buildingGenerationSettings: BuildingGenerationSettings;
   proceduralGeneration: ProceduralGenerationConfig;
+  alignmentAnnotations: AlignmentAnnotation[];
 };
 
 export type SerializableORSAppDataType = {
@@ -96,6 +98,7 @@ export type SerializableORSAppDataType = {
   worldModels: { [key: string]: WorldModel };
   buildingGenerationSettings: BuildingGenerationSettings;
   proceduralGeneration: ProceduralGenerationConfig;
+  alignmentAnnotations: AlignmentAnnotation[];
 };
 
 export function createAppData(): ORSAppDataType {
@@ -117,6 +120,7 @@ export function createAppData(): ORSAppDataType {
     worldModels: {},
     buildingGenerationSettings: { ...defaultBuildingGenerationSettings },
     proceduralGeneration: { ...defaultProceduralGenerationConfig, options: {} },
+    alignmentAnnotations: [],
   };
 }
 

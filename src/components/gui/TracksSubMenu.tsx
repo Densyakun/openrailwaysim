@@ -1,5 +1,5 @@
 import { proxy, useSnapshot } from 'valtio';
-import { Alert, Button, ButtonGroup, Checkbox, IconButton, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, ButtonGroup, Checkbox, FormControlLabel, IconButton, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import DeleteIcon from '@mui/icons-material/Delete';
@@ -7,10 +7,14 @@ import DeselectIcon from '@mui/icons-material/Deselect';
 import EditIcon from '@mui/icons-material/Edit';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import VisibilityOffIcon from '@mui/icons-material/VisibilityOff';
-import { sceneVisibilityState } from '@/lib/client/sceneVisibility';
+import { sceneVisibilityState } from '@/lib/client/sceneVisibility';
+import {
+  defaultSelectedTrackInfoSettings,
+  selectedTrackInfoFields,
+  type SelectedTrackInfoSettings,
+} from '@/lib/client/tracks/info';
 import SaveIcon from '@mui/icons-material/Save';
-import { Track, TrackModel, TransitionCurve, getPosition } from '@/lib/tracks';
-import { useStoreData } from '@/lib/client/useStoreData';
+import { TrackModel, getPosition } from '@/lib/tracks';
 import { socket } from '../Client';
 import CurveEditMenu from './CurveEditMenu';
 import { getSelectedTracks } from "@/lib/client/tracks/index";
@@ -32,8 +36,7 @@ import { offsetTrackRoute, VEHICLE_OFFSET_CONSTANT } from '@/lib/tracks';
 import { getTerrainHeightAt } from '@/lib/terrain';
 import { v4 as uuidv4 } from 'uuid';
 import ModelPathAutocomplete from './ModelPathAutocomplete';
-import SceneVisibilityControls from './SceneVisibilityControls';
-import CameraSwitch from '../cameras-and-controls/CameraSwitch';
+import DisplayOptionsPanel from './DisplayOptionsPanel';
 
 export const tracksSubMenuState = proxy<{
   isAddingCurve: boolean;
@@ -58,6 +61,7 @@ export const tracksSubMenuState = proxy<{
   editingTrackIds: string[];
   showTrackTypes: boolean;
   trackShapeColors: TrackShapeColors;
+  selectedTrackInfoSettings: SelectedTrackInfoSettings;
   showShortTracks: boolean;
   shortTrackThreshold: number;
 }>({
@@ -73,6 +77,7 @@ export const tracksSubMenuState = proxy<{
   editingTrackIds: [],
   showTrackTypes: false,
   trackShapeColors: { ...defaultTrackShapeColors },
+  selectedTrackInfoSettings: { ...defaultSelectedTrackInfoSettings },
   showShortTracks: false,
   shortTrackThreshold: 10,
 });
@@ -259,6 +264,15 @@ function TrackModelSettings() {
   </Stack>;
 }
 
+const tracksPanelSx = {
+  p: 1,
+  boxSizing: 'border-box',
+  maxWidth: '100%',
+  overflow: 'auto',
+  pointerEvents: 'auto',
+  userSelect: 'none',
+} as const;
+
 export default function TracksSubMenu() {
   const { isEditingModels, isAddingCurve, editingTrackId, tracksIsEditing, isOffsetting } = useSnapshot(tracksSubMenuState);
   const { isEditing: isEditingVerticalCurve, trackIds: verticalCurveTrackIds } = useSnapshot(verticalCurveEditState);
@@ -268,98 +282,193 @@ export default function TracksSubMenu() {
     sceneVisibilityState.showTrackModels = true;
   }, []);
 
-  return <Paper sx={{
-    p: 1,
-    pointerEvents: 'auto',
-    userSelect: 'none',
-    maxWidth: 'min(420px, 90vw)',
-    maxHeight: 'calc(100dvh - 140px)',
-    overflowY: 'auto',
-    overflowX: 'hidden',
-    boxSizing: 'border-box',
+  const subMenu = isEditingModels
+    ? <TrackModelSettings />
+    : isAddingCurve
+      ? <AddingCurve />
+      : editingTrackId
+        ? <TrackEditMenu />
+        : tracksIsEditing
+          ? <TrackRouteSelectionPanel />
+          : isEditingVerticalCurve
+            ? (verticalCurveTrackIds.length > 0 && verticalCurveEditState.gradientPoints.length > 0
+              ? <VerticalCurveEditor />
+              : null)
+            : isOffsetting
+              ? <OffsetTrackMenu />
+              : null;
+
+  return <Box sx={{
+    position: 'fixed',
+    top: { xs: 64, sm: 72 },
+    bottom: { xs: 72, sm: 76 },
+    left: { xs: 8, sm: 12 },
+    width: 'min(360px, calc(100vw - 16px))',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 1,
+    pointerEvents: 'none',
+    zIndex: 1200,
   }}>
-    {isEditingModels
-      ? <TrackModelSettings />
-      : isAddingCurve
-        ? <AddingCurve />
-        : editingTrackId
-          ? <TrackEditMenu />
-          : tracksIsEditing
-            ? <TrackRouteSelectionPanel />
-            : isEditingVerticalCurve
-              ? (verticalCurveTrackIds.length > 0 && verticalCurveEditState.gradientPoints.length > 0
-                ? <VerticalCurveEditor />
-                : null)
-              : isOffsetting
-                ? <OffsetTrackMenu />
-                : <MainMenu />}
-  </Paper>;
+    <Paper
+      elevation={4}
+      sx={{
+        ...tracksPanelSx,
+        flex: '0 1 auto',
+        maxHeight: '36%',
+      }}
+    >
+      <DisplayOptionsPanel showTrackModels>
+        <TrackDisplayOptions />
+      </DisplayOptionsPanel>
+    </Paper>
+    <Paper
+      elevation={4}
+      sx={{
+        ...tracksPanelSx,
+        flex: '1 1 0',
+        minHeight: 64,
+      }}
+    >
+      <SelectedTrackPanel />
+    </Paper>
+    <Paper
+      elevation={4}
+      sx={{
+        ...tracksPanelSx,
+        flex: '0 1 auto',
+        maxHeight: '42%',
+      }}
+    >
+      {subMenu ?? <>
+        <MainMenu />
+      </>}
+    </Paper>
+  </Box>;
 }
 
-function formatRadius(radius: number) {
-  if (radius === 0) return "なし (直線)";
-  return `${Math.abs(radius).toFixed(2)} m (${radius > 0 ? "右" : "左"}カーブ)`;
-}
-
-function formatCurvatureRadius(curvature: number) {
-  if (Math.abs(curvature) < 1e-9) return "∞ (直線)";
-  return `${Math.abs(1 / curvature).toFixed(2)} m`;
-}
-
-function TrackInfoPanel({ trackId }: { trackId: string }) {
-  const tracks = useStoreData("tracks");
-  const rawTrack = tracks[trackId] as unknown as (Track & Partial<TransitionCurve>) | undefined;
-  if (!rawTrack) return null;
-
-  const isTransition = rawTrack.transitionCurves !== undefined && rawTrack.endPosition !== undefined;
-  const kind = isTransition
-    ? "緩和曲線"
-    : rawTrack.radius === 0
-      ? "直線"
-      : "円曲線";
-  const radiusLabel = isTransition
-    ? `始点 ${formatCurvatureRadius(rawTrack.beginCurvature ?? 0)} / 終点 ${formatCurvatureRadius(rawTrack.endCurvature ?? 0)}`
-    : formatRadius(rawTrack.radius);
-  const gradientEntries = Object.entries(rawTrack.gradients)
-    .sort(([a], [b]) => parseFloat(a) - parseFloat(b));
-
-  return <Paper variant="outlined" sx={{ p: 1, bgcolor: 'transparent' }}>
-    <Typography variant="subtitle2" gutterBottom>軌道情報</Typography>
-    <Stack spacing={0.25}>
-      <Typography variant="body2">種類: {kind}</Typography>
-      <Typography variant="body2">延長: {rawTrack.length.toFixed(2)} m</Typography>
-      <Typography variant="body2">半径: {radiusLabel}</Typography>
-      <Typography variant="body2">
-        カント: 始点 {rawTrack.beginCant.toFixed(4)} / 終点 {rawTrack.endCant.toFixed(4)}
-      </Typography>
-      <Typography variant="body2">
-        勾配: {gradientEntries.length
-          ? gradientEntries
-            .map(([position, gradient]) => `${parseFloat(position).toFixed(1)}m: ${gradient}‰`)
-            .join(" / ")
-          : "なし"}
-      </Typography>
-      <Typography variant="body2">
-        向き: {(rawTrack.rotationY * 180 / Math.PI).toFixed(2)}°
-      </Typography>
-      <Typography variant="body2" sx={{ wordBreak: 'break-all', fontFamily: 'monospace', fontSize: 11 }}>
-        ID: {trackId}
-      </Typography>
-    </Stack>
-  </Paper>;
-}
-
-function MainMenu() {
+function SelectedTrackPanel() {
   const { selectedTrackIds } = useSnapshot(tracksState);
+  const { selectedTrackInfoSettings } = useSnapshot(tracksSubMenuState);
+
+  return <Stack spacing={1}>
+    <Typography variant="subtitle2">選択した軌道</Typography>
+    <Typography variant="body2">Selected: {selectedTrackIds.length}</Typography>
+    <Typography variant="caption" color="text.secondary">
+      3Dビューに表示する情報
+    </Typography>
+    <Stack spacing={0} sx={{ pl: 1 }}>
+      {selectedTrackInfoFields.map(([field, label]) =>
+        <FormControlLabel
+          key={field}
+          sx={{ m: 0 }}
+          control={<Checkbox
+            size="small"
+            checked={selectedTrackInfoSettings[field]}
+            onChange={event => {
+              tracksSubMenuState.selectedTrackInfoSettings[field] = event.target.checked;
+            }}
+          />}
+          label={<Typography variant="body2">{label}</Typography>}
+        />
+      )}
+    </Stack>
+    {selectedTrackIds.length === 0 && <Typography variant="caption" color="text.secondary">
+      軌道を選択すると3Dビューに情報が表示されます
+    </Typography>}
+  </Stack>;
+}
+
+function TrackDisplayOptions() {
   const {
     showTrackTypes,
     trackShapeColors,
     showShortTracks,
     shortTrackThreshold,
   } = useSnapshot(tracksSubMenuState);
+  const [shortTrackThresholdInput, setShortTrackThresholdInput] =
+    React.useState(shortTrackThreshold.toString());
+
+  return <Stack spacing={1}>
+    <Stack direction="row" spacing={1} alignItems="center">
+      <Checkbox
+        size="small"
+        checked={showTrackTypes}
+        onChange={(e) => {
+          tracksSubMenuState.showTrackTypes = e.target.checked;
+        }}
+      />
+      <Typography variant="body2">線路の形状を色分け表示</Typography>
+    </Stack>
+    {showTrackTypes && (
+      <Typography variant="caption" color="text.secondary" sx={{ pl: 2 }}>
+        選択・ホバー中の軌道は形状色を残したまま外枠色で表示します。
+      </Typography>
+    )}
+    {showTrackTypes && (
+      <Stack spacing={0.5} sx={{ pl: 2 }}>
+        {(
+          [
+            ['straight', '直線'],
+            ['circular', '曲線'],
+            ['transition', '緩和曲線'],
+          ] as [TrackShapeType, string][]
+        ).map(([type, label]) =>
+          <Stack key={type} direction="row" spacing={1} alignItems="center">
+            <input
+              type="color"
+              aria-label={`${label}の色`}
+              value={trackShapeColors[type]}
+              onChange={(event) => {
+                tracksSubMenuState.trackShapeColors[type] = event.target.value;
+              }}
+              style={{
+                width: 36,
+                height: 24,
+                padding: 0,
+                border: 'none',
+                background: 'none',
+                cursor: 'pointer',
+              }}
+            />
+            <Typography variant="body2">{label}</Typography>
+          </Stack>
+        )}
+      </Stack>
+    )}
+    <Stack direction="row" spacing={1} alignItems="center">
+      <Checkbox
+        size="small"
+        checked={showShortTracks}
+        onChange={(e) => {
+          tracksSubMenuState.showShortTracks = e.target.checked;
+        }}
+      />
+      <Typography variant="body2">短い軌道をハイライト</Typography>
+    </Stack>
+    {showShortTracks && (
+      <TextField
+        label="短い軌道の閾値 (m)"
+        value={shortTrackThresholdInput}
+        size="small"
+        inputMode="decimal"
+        error={Number.isNaN(parseFloat(shortTrackThresholdInput))}
+        onChange={(e) => {
+          setShortTrackThresholdInput(e.target.value);
+          const value = parseFloat(e.target.value);
+          if (!isNaN(value) && value > 0) {
+            tracksSubMenuState.shortTrackThreshold = value;
+          }
+        }}
+      />
+    )}
+  </Stack>;
+}
+
+function MainMenu() {
+  const { selectedTrackIds } = useSnapshot(tracksState);
   const { showTrackModels } = useSnapshot(sceneVisibilityState);
   const [heightInput, setHeightInput] = React.useState("");
-  const [shortTrackThresholdInput, setShortTrackThresholdInput] = React.useState(shortTrackThreshold.toString());
   React.useEffect(() => {
     if (selectedTrackIds.length === 1) {
       const t = store.data.tracks[selectedTrackIds[0]];
@@ -368,9 +477,6 @@ function MainMenu() {
   }, [selectedTrackIds.join(",")]);
 
   return <Stack direction={'column'} spacing={1}>
-    <CameraSwitch />
-    <div>Selected: {selectedTrackIds.length}</div>
-    {selectedTrackIds.length === 1 && <TrackInfoPanel trackId={selectedTrackIds[0]} />}
     <Button variant='contained' startIcon={<DeselectIcon />} disabled={!selectedTrackIds.length} onClick={() => {
       tracksState.selectedTrackIds.splice(0, tracksState.selectedTrackIds.length);
     }}>
@@ -562,80 +668,6 @@ function MainMenu() {
       </Stack>
     </Paper>
 
-    {/* 表示オプション */}
-    <Paper sx={{ p: 1, mt: 1 }}>
-      <Typography variant="subtitle2" gutterBottom>
-        表示オプション
-      </Typography>
-      <Stack spacing={1}>
-        <Stack direction="row" spacing={1} alignItems="center">
-          <Checkbox
-            checked={showTrackTypes}
-            onChange={(e) => {
-              tracksSubMenuState.showTrackTypes = e.target.checked;
-            }}
-          />
-          <Typography variant="body2">線路の形状を色分け表示</Typography>
-        </Stack>
-        {showTrackTypes && (
-          <Stack spacing={0.5} sx={{ pl: 2 }}>
-            {(
-              [
-                ['straight', '直線'],
-                ['circular', '曲線'],
-                ['transition', '緩和曲線'],
-              ] as [TrackShapeType, string][]
-            ).map(([type, label]) =>
-              <Stack key={type} direction="row" spacing={1} alignItems="center">
-                <input
-                  type="color"
-                  aria-label={`${label}の色`}
-                  value={trackShapeColors[type]}
-                  onChange={(event) => {
-                    tracksSubMenuState.trackShapeColors[type] = event.target.value;
-                  }}
-                  style={{
-                    width: 36,
-                    height: 24,
-                    padding: 0,
-                    border: 'none',
-                    background: 'none',
-                    cursor: 'pointer',
-                  }}
-                />
-                <Typography variant="body2">{label}</Typography>
-              </Stack>
-            )}
-          </Stack>
-        )}
-        <Stack direction="row" spacing={1} alignItems="center">
-          <Checkbox
-            checked={showShortTracks}
-            onChange={(e) => {
-              tracksSubMenuState.showShortTracks = e.target.checked;
-            }}
-          />
-          <Typography variant="body2">短い軌道をハイライト</Typography>
-        </Stack>
-        {showShortTracks && (
-          <TextField
-            label="短い軌道の閾値 (m)"
-            value={shortTrackThresholdInput}
-            size="small"
-            inputMode="decimal"
-            error={Number.isNaN(parseFloat(shortTrackThresholdInput))}
-            onChange={(e) => {
-              setShortTrackThresholdInput(e.target.value);
-              const value = parseFloat(e.target.value);
-              if (!isNaN(value) && value > 0) {
-                tracksSubMenuState.shortTrackThreshold = value;
-              }
-            }}
-          />
-        )}
-        <SceneVisibilityControls title="他の項目の表示" />
-      </Stack>
-    </Paper>
   </Stack>;
 }
 
@@ -782,7 +814,6 @@ function TrackEditMenu() {
   const {
     beginCant,
     endCant,
-    editingTrackId,
   } = useSnapshot(tracksSubMenuState, { sync: true });
 
   return <Stack direction={'column'} spacing={1}>
@@ -895,7 +926,6 @@ function TrackEditMenu() {
       }}>
       Save
     </Button>
-    {editingTrackId && <TrackInfoPanel trackId={editingTrackId} />}
   </Stack>;
 }
 

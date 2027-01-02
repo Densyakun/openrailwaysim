@@ -13,6 +13,12 @@ import { featureCollectionsTabPanelState } from './gui/FeatureCollectionsTabPane
 import { store } from '@/lib/game'
 import { useStoreData } from "@/lib/client/useStoreData";
 import { cameraControlsState } from './cameras-and-controls/CameraControls';
+import { measurePerformance } from '@/lib/client/performance';
+import { alignmentAnnotationEditorState } from '@/lib/client/alignmentAnnotationEditor';
+import {
+  createFeatureStationLocator,
+  getLineStringCoordinates,
+} from '@/lib/client/tracks/featureStation';
 
 export type GeoJsonFeatureCollectionEntry = {
   id: string;
@@ -280,7 +286,9 @@ export default function GeoJsonFeatureCollection({
   );
 
   const data = useMemo(
-    () => buildGeometryData(entries, originCoordinate as Position, visibility),
+    () => measurePerformance("FeatureCollection geometry", () =>
+      buildGeometryData(entries, originCoordinate as Position, visibility)
+    ),
     [entries, originCoordinate, visibility],
   );
 
@@ -377,6 +385,52 @@ export default function GeoJsonFeatureCollection({
         if (!segment) return;
 
         event.stopPropagation();
+        if (alignmentAnnotationEditorState.isAdding) {
+          const feature = store.data.featureCollections[segment.featureCollectionId]
+            ?.value.features[segment.featureIndex];
+          const coordinates = getLineStringCoordinates(feature);
+          if (!coordinates) return;
+          const hit = measurePerformance("Annotation station lookup", () => {
+            const locator = createFeatureStationLocator(
+              coordinates,
+              store.data.originCoordinate as Position,
+            );
+            return locator.getStationFromSegmentPoint(
+              segment.segmentIndex,
+              event.point,
+            );
+          });
+          const selector = {
+            collectionId: segment.featureCollectionId,
+            featureIndex: segment.featureIndex,
+          };
+          const anchor = alignmentAnnotationEditorState.anchor;
+          if (anchor
+            && anchor.selector.collectionId === selector.collectionId
+            && anchor.selector.featureIndex === selector.featureIndex) {
+            const reversed = hit.station < anchor.station;
+            const startStation = reversed ? hit.station : anchor.station;
+            const endStation = reversed ? anchor.station : hit.station;
+            const hitCoordinate: [number, number] = [hit.coordinate[0], hit.coordinate[1]];
+            alignmentAnnotationEditorState.pending = {
+              selector: { ...selector, fromStation: startStation, toStation: endStation },
+              startStation,
+              endStation,
+              startCoordinate: reversed ? hitCoordinate : anchor.coordinate,
+              endCoordinate: reversed ? anchor.coordinate : hitCoordinate,
+              memo: '',
+            };
+            alignmentAnnotationEditorState.anchor = undefined;
+            alignmentAnnotationEditorState.isAdding = false;
+          } else {
+            alignmentAnnotationEditorState.anchor = {
+              selector,
+              station: hit.station,
+              coordinate: [hit.coordinate[0], hit.coordinate[1]],
+            };
+          }
+          return;
+        }
         toggleSelectedSegment(segment);
       } : undefined}
     >

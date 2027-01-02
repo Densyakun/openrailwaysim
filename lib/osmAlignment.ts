@@ -8,6 +8,7 @@ import {
 } from "./tracks";
 import type { SerializableTrack, Track, TrackModel, TransitionCurve } from "./tracks";
 import { getRelativePosition } from "./gis";
+import type { ExplicitAlignmentElement } from "./alignmentAnnotations";
 
 export type LineAlignmentOptions = {
   originCoordinate: Position;
@@ -30,6 +31,11 @@ export type LineAlignmentOptions = {
   minEndStraightLength?: number;
   forcedStartDirection?: { x: number; z: number };
   forcedEndDirection?: { x: number; z: number };
+  curveRadiusOverrides?: {
+    fromStation: number;
+    toStation: number;
+    radius: number;
+  }[];
 };
 
 export type LineAlignmentResult = {
@@ -1107,7 +1113,9 @@ function buildCurvePlans(
   kinematics: Kinematics,
   intervals: CurveInterval[],
   lines: Line[],
-  options: Required<Pick<LineAlignmentOptions, "designSpeedKmh" | "gaugeMm" | "minCurveRadius" | "closed">>,
+  options: Required<Pick<LineAlignmentOptions, "designSpeedKmh" | "gaugeMm" | "minCurveRadius" | "closed">> & {
+    curveRadiusOverrides?: LineAlignmentOptions["curveRadiusOverrides"];
+  },
 ): (CurvePlan | null)[] {
   return intervals.map((interval, index) => {
     const lineIn = lines[index];
@@ -1127,7 +1135,16 @@ function buildCurvePlans(
         .reduce((sum, curvature) => sum + Math.abs(curvature), 0)
         / Math.max(1, interval.end - interval.start + 1),
     );
-    const fittedRadius = circle?.radius ?? (averageCurvature > 1e-8 ? 1 / averageCurvature : 1000);
+    const midpointStation = (
+      kinematics.distances[interval.start] + kinematics.distances[interval.end]
+    ) / 2;
+    const radiusOverride = options.curveRadiusOverrides?.find(override =>
+      override.fromStation <= midpointStation
+      && midpointStation <= override.toStation
+    );
+    const fittedRadius = radiusOverride?.radius
+      ?? circle?.radius
+      ?? (averageCurvature > 1e-8 ? 1 / averageCurvature : 1000);
 
     return {
       interval,
@@ -1152,7 +1169,9 @@ function buildPlansForIntervals(
   intervals: CurveInterval[],
   closed: boolean,
   minCurveArcLength: number,
-  options: Required<Pick<LineAlignmentOptions, "designSpeedKmh" | "gaugeMm" | "minCurveRadius" | "closed">>,
+  options: Required<Pick<LineAlignmentOptions, "designSpeedKmh" | "gaugeMm" | "minCurveRadius" | "closed">> & {
+    curveRadiusOverrides?: LineAlignmentOptions["curveRadiusOverrides"];
+  },
   edgeDirections?: AlignmentEdgeDirections,
 ) {
   let lines = fitLines(points, kinematics, intervals, closed, edgeDirections) as Line[];
@@ -1532,6 +1551,134 @@ function applyTangentLimits(
   }
 }
 
+export function createAlignmentFromExplicitElements(
+  coordinates: Position[],
+  elements: ExplicitAlignmentElement[],
+  options: LineAlignmentOptions,
+): LineAlignmentResult {
+  const projected = projectPolyline(coordinates, options.originCoordinate);
+  if (projected.length < 2 || !elements.length)
+    return { tracks: {}, trackIds: [], curveCount: 0 };
+
+  const tracks: { [trackId: string]: SerializableTrack } = {};
+  const trackIds: string[] = [];
+  let previousId = "";
+  const addTrack = (track: SerializableTrack) => {
+    const trackId = `${options.idPrefix}-track-${trackIds.length}`;
+    const storedTrack = roundTrack(track);
+    if (previousId)
+      connectTwoTracks(tracks[previousId], previousId, true, storedTrack, trackId, false);
+    tracks[trackId] = storedTrack;
+    trackIds.push(trackId);
+    previousId = trackId;
+    return storedTrack;
+  };
+
+  let position = { ...projected[0] };
+  let heading = directionToHeading(
+    normalize(sub(projected[1], projected[0])),
+  );
+  let curveCount = 0;
+
+  const cantForCurvature = (curvature: number) => {
+    if (Math.abs(curvature) < 1e-9) return 0;
+    const magnitude = calculateCantAngle(
+      options.designSpeedKmh,
+      1 / Math.abs(curvature),
+      options.gaugeMm,
+    );
+    return curvature < 0 ? magnitude : -magnitude;
+  };
+
+  elements.forEach(element => {
+    if (element.type === 'straight') {
+      if (element.length <= 0.01) return;
+      const direction = headingToDirection(heading);
+      addTrack(createStraightTrack(position, direction, element.length, options.trackModels));
+      position = add(position, mul(direction, element.length));
+      return;
+    }
+
+    if (element.type === 'circular') {
+      const length = element.angleDegrees !== undefined
+        ? Math.abs(element.angleDegrees) * PI / 180 * element.radius
+        : element.length ?? 0;
+      if (length <= 0.01) return;
+      const isRight = element.direction === 'right';
+      const radius = isRight ? element.radius : -element.radius;
+      const cantMagnitude = calculateCantAngle(
+        options.designSpeedKmh,
+        element.radius,
+        options.gaugeMm,
+      );
+      const cant = isRight ? cantMagnitude : -cantMagnitude;
+      const track = {
+        ...createCircularTrack(
+          position,
+          heading,
+          length,
+          radius,
+          options.trackModels,
+        ),
+        beginCant: cant,
+        endCant: cant,
+      };
+      addTrack(track);
+      const end = getTrackEnd(tracks[trackIds[trackIds.length - 1]]);
+      position = end.position;
+      heading = end.heading;
+      curveCount++;
+      return;
+    }
+
+    if (element.type === 'transition') {
+      if (element.length <= 0.01) return;
+      const isRight = element.direction === 'right';
+      const sign = isRight ? -1 : 1;
+      const beginCurvature = element.beginRadius
+        ? sign / element.beginRadius
+        : 0;
+      const endCurvature = element.endRadius
+        ? sign / element.endRadius
+        : 0;
+      const transitionData = getTransitionCurveData(
+        beginCurvature,
+        endCurvature,
+        element.length,
+      );
+      const track: SerializableTrack = {
+        position: [position.x, 0, position.z],
+        rotationY: heading,
+        length: element.length,
+        radius: 0,
+        gradients: { 0: 0 },
+        idOfTrackOrSwitchConnectedFromStart: "",
+        idOfTrackOrSwitchConnectedFromEnd: "",
+        connectedFromStartIsTrack: true,
+        connectedFromEndIsTrack: true,
+        connectedFromStartIsToEnd: false,
+        connectedFromEndIsToEnd: false,
+        beginCant: cantForCurvature(beginCurvature),
+        endCant: cantForCurvature(endCurvature),
+        trackModels: options.trackModels,
+      };
+      addTrack(applyTransitionCurveToSerializableTrack(track, {
+        ...transitionData,
+        curveDirection: true,
+      } as TransitionCurve) as SerializableTrack);
+      const end = getTrackEnd(tracks[trackIds[trackIds.length - 1]]);
+      position = end.position;
+      heading = end.heading;
+      curveCount++;
+    }
+  });
+
+  const roundedTracks = Object.fromEntries(
+    Object.entries(tracks).map(([trackId, track]) => [trackId, roundTrack(track)]),
+  );
+  return { tracks: roundedTracks, trackIds, curveCount };
+}
+
 export function createAlignmentFromLineString(
   coordinates: Position[],
   options: LineAlignmentOptions,
@@ -1648,6 +1795,7 @@ export function createAlignmentFromLineString(
     closed,
     minStartStraightLength: options.minStartStraightLength,
     minEndStraightLength: options.minEndStraightLength,
+    curveRadiusOverrides: options.curveRadiusOverrides,
   };
 
   let built = buildPlansForIntervals(

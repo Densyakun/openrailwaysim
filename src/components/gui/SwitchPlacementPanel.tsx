@@ -11,8 +11,7 @@ import { MessageCode, send } from '@/lib/ws';
 import { switchPlacementState } from '@/lib/client/switchPlacement';
 import { sceneVisibilityState } from '@/lib/client/sceneVisibility';
 import { tracksState } from '@/lib/client/tracks/store';
-import SceneVisibilityControls from './SceneVisibilityControls';
-import CameraSwitch from '../cameras-and-controls/CameraSwitch';
+import DisplayOptionsPanel from './DisplayOptionsPanel';
 
 export default function SwitchPlacementPanel() {
   const {
@@ -33,7 +32,7 @@ export default function SwitchPlacementPanel() {
 function SwitchPlacementStart() {
   return <Paper sx={{ p: 1, pointerEvents: 'auto', userSelect: 'none', maxWidth: 'min(420px,90vw)', maxHeight: 'calc(100dvh - 140px)', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box' }}>
     <Stack direction="column" spacing={1}>
-      <CameraSwitch />
+      <DisplayOptionsPanel showTrackModels />
       <Typography variant="subtitle1">分岐器を敷設</Typography>
       <Alert severity="info">
         分岐番数を指定して分岐器を敷設します。<br />
@@ -48,7 +47,6 @@ function SwitchPlacementStart() {
       >
         敷設開始
       </Button>
-      <SceneVisibilityControls showTrackModels title="他の項目の表示" />
     </Stack>
   </Paper>;
 }
@@ -198,7 +196,7 @@ function SwitchPlacementEditor() {
 
   return <Paper sx={{ p: 1, pointerEvents: 'auto', userSelect: 'none', maxWidth: 'min(420px,90vw)', maxHeight: 'calc(100dvh - 140px)', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box' }}>
     <Stack direction="column" spacing={1}>
-      <CameraSwitch />
+      <DisplayOptionsPanel showTrackModels />
       <Stack direction="row" spacing={1} alignItems="center">
         <div>分岐器敷設</div>
         <Button variant="outlined" size="small" onClick={() => {
@@ -285,7 +283,6 @@ function SwitchPlacementEditor() {
       >
         敷設
       </Button>
-      <SceneVisibilityControls showTrackModels title="他の項目の表示" />
     </Stack>
   </Paper>;
 }

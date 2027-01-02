@@ -4,7 +4,7 @@ import DeleteIcon from '@mui/icons-material/Delete';
 import DeselectIcon from '@mui/icons-material/Deselect';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ConstructionTabPanel from './ConstructionTabPanel';
-import SceneVisibilityControls from './SceneVisibilityControls';
+import DisplayOptionsPanel from './DisplayOptionsPanel';
 import { socket } from '../Client';
 import { terrainsState } from '@/lib/client/terrains';
 import { MessageCode, send } from '@/lib/ws';
@@ -27,7 +27,12 @@ export default function TerrainsTabPanel() {
         <FormControlLabel control={<Switch checked={isVisible} onChange={e => terrainsState.isVisible = e.target.checked} />} label="Visible" />
         <FormControlLabel control={<Switch checked={showLodDebug} onChange={e => terrainsState.showLodDebug = e.target.checked} />} label="LOD Debug" />
       </FormGroup>
-      <SceneVisibilityControls showTrackModels showTerrains={false} title="他の項目の表示" />
+      <DisplayOptionsPanel
+        showTrackModels
+        showTerrains={false}
+        showCameraSwitch={false}
+        showAerialPhoto={false}
+      />
       {selectedTileX !== -1 && <>
         <div>Selected: {selectedTileX}, {selectedTileY}</div>
         <Button variant='contained' startIcon={<DeselectIcon />} onClick={() => {

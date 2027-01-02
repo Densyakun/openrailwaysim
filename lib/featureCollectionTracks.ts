@@ -1,6 +1,23 @@
+import * as THREE from 'three';
 import type { Feature, FeatureCollection, LineString, Position } from 'geojson';
-import { createAlignmentFromLineString } from './osmAlignment';
+import {
+  createAlignmentFromExplicitElements,
+  createAlignmentFromLineString,
+} from './osmAlignment';
+import { getCoordinateFromRelativePosition, getRelativePosition } from './gis';
+import {
+  isCenterlineReference,
+  matchesAlignmentSelector,
+  type AlignmentAnnotation,
+  type ExplicitAlignmentElement,
+  type ParallelAlignmentAnnotation,
+} from './alignmentAnnotations';
+import { calculateVehicleOffset } from './tracks';
 import type { SerializableTrack, Switch, TrackModel } from './tracks';
+import {
+  createFeatureStationLocator,
+  getLineStringCoordinates,
+} from './client/tracks/featureStation';
 import {
   alignVerticalProfilesForChains,
   collectStationAnchors,
@@ -19,6 +36,7 @@ export type GenerateTracksFromFeatureCollectionsOptions = {
   defaultDesignSpeedKmh?: number;
   terrains?: TerrainHeightmaps;
   verticalProfile?: VerticalProfileOptions;
+  alignmentAnnotations?: readonly AlignmentAnnotation[];
 };
 
 export type GaugeBoundary = {
@@ -2786,6 +2804,333 @@ function getEndpointDirection(track: SerializableTrack, side: 'start' | 'end') {
   return side === 'start' ? { x, z } : { x: -x, z: -z };
 }
 
+type LocalPoint = { x: number; z: number };
+
+function toLocalPoint(coordinate: Position, originCoordinate: Position): LocalPoint {
+  const position = getRelativePosition(coordinate, originCoordinate);
+  return { x: position.x, z: position.z };
+}
+
+function fromLocalPoint(point: LocalPoint, originCoordinate: Position): Position {
+  return getCoordinateFromRelativePosition(
+    new THREE.Vector3(point.x, 0, point.z),
+    originCoordinate,
+  );
+}
+
+function getReferenceSample(
+  reference: LocalPoint[],
+  distances: number[],
+  station: number,
+): { point: LocalPoint; direction: LocalPoint } {
+  const total = distances[distances.length - 1];
+  const targetStation = Math.max(0, Math.min(total, station));
+  let index = 0;
+  while (
+    index + 1 < distances.length - 1
+    && distances[index + 1] < targetStation
+  ) index++;
+  const start = reference[index];
+  const end = reference[index + 1];
+  const segmentLength = distances[index + 1] - distances[index];
+  const t = segmentLength > 1e-9
+    ? (targetStation - distances[index]) / segmentLength
+    : 0;
+  const point = {
+    x: start.x + (end.x - start.x) * t,
+    z: start.z + (end.z - start.z) * t,
+  };
+  const length = Math.hypot(end.x - start.x, end.z - start.z);
+  const direction = length > 1e-9
+    ? { x: (end.x - start.x) / length, z: (end.z - start.z) / length }
+    : { x: 1, z: 0 };
+  return { point, direction };
+}
+
+function projectOntoReference(
+  point: LocalPoint,
+  reference: LocalPoint[],
+  distances: number[],
+): { station: number; point: LocalPoint; direction: LocalPoint } {
+  let bestDistance = Infinity;
+  let bestStation = 0;
+  let bestPoint: LocalPoint = reference[0];
+  let bestDirection: LocalPoint = { x: 1, z: 0 };
+  for (let index = 1; index < reference.length; index++) {
+    const start = reference[index - 1];
+    const end = reference[index];
+    const dx = end.x - start.x;
+    const dz = end.z - start.z;
+    const lengthSquared = dx * dx + dz * dz;
+    if (lengthSquared < 1e-9) continue;
+    const t = Math.max(0, Math.min(1,
+      ((point.x - start.x) * dx + (point.z - start.z) * dz) / lengthSquared,
+    ));
+    const projected = { x: start.x + dx * t, z: start.z + dz * t };
+    const distance = Math.hypot(point.x - projected.x, point.z - projected.z);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      bestStation = distances[index - 1] + Math.sqrt(lengthSquared) * t;
+      bestPoint = projected;
+      const length = Math.sqrt(lengthSquared);
+      bestDirection = { x: dx / length, z: dz / length };
+    }
+  }
+  return { station: bestStation, point: bestPoint, direction: bestDirection };
+}
+
+function smoothStep(t: number) {
+  const clamped = Math.max(0, Math.min(1, t));
+  return clamped * clamped * (3 - 2 * clamped);
+}
+
+function applyParallelAnnotation(
+  referenceCoordinates: Position[],
+  targetCoordinates: Position[],
+  annotation: ParallelAlignmentAnnotation,
+  originCoordinate: Position,
+): Position[] {
+  if (referenceCoordinates.length < 2 || targetCoordinates.length < 2)
+    return targetCoordinates;
+  const reference = referenceCoordinates.map(coordinate =>
+    toLocalPoint(coordinate, originCoordinate)
+  );
+  const target = targetCoordinates.map(coordinate =>
+    toLocalPoint(coordinate, originCoordinate)
+  );
+  const distances = [0];
+  for (let index = 1; index < reference.length; index++)
+    distances.push(
+      distances[index - 1]
+        + Math.hypot(
+          reference[index].x - reference[index - 1].x,
+          reference[index].z - reference[index - 1].z,
+        ),
+    );
+  const referenceTotal = distances[distances.length - 1];
+  if (referenceTotal < 0.1) return targetCoordinates;
+
+  const closed = 2 < target.length
+    && Math.hypot(
+      target[0].x - target[target.length - 1].x,
+      target[0].z - target[target.length - 1].z,
+    ) < 0.05;
+  const startProjection = projectOntoReference(target[0], reference, distances);
+  const endProjection = projectOntoReference(
+    target[target.length - 1],
+    reference,
+    distances,
+  );
+  const referenceSelector = isCenterlineReference(annotation.reference)
+    ? undefined
+    : annotation.reference;
+  let startStation = referenceSelector?.fromStation ?? startProjection.station;
+  let endStation = referenceSelector?.toStation ?? endProjection.station;
+  if (closed && referenceSelector?.fromStation === undefined
+    && referenceSelector?.toStation === undefined) {
+    startStation = 0;
+    endStation = referenceTotal;
+  }
+  startStation = Math.max(0, Math.min(referenceTotal, startStation));
+  endStation = Math.max(0, Math.min(referenceTotal, endStation));
+  if (Math.abs(endStation - startStation) < 0.1)
+    return targetCoordinates;
+
+  let leftSign: number;
+  if (annotation.side === 'left') leftSign = 1;
+  else if (annotation.side === 'right') leftSign = -1;
+  else {
+    const middle = projectOntoReference(
+      target[Math.floor(target.length / 2)],
+      reference,
+      distances,
+    );
+    const leftNormal = {
+      x: middle.direction.z,
+      z: -middle.direction.x,
+    };
+    const delta = {
+      x: target[Math.floor(target.length / 2)].x - middle.point.x,
+      z: target[Math.floor(target.length / 2)].z - middle.point.z,
+    };
+    leftSign = leftNormal.x * delta.x + leftNormal.z * delta.z >= 0 ? 1 : -1;
+  }
+
+  const distance = annotation.distance;
+  const curveOffsetMode = annotation.curveOffsetMode ?? 'both';
+  const vehicleOffsetConstant = annotation.vehicleOffsetConstant ?? 24000;
+  const getCurveOffsetAdjustment = (station: number) => {
+    if (curveOffsetMode === 'none') return 0;
+    const before = getReferenceSample(reference, distances, station - 2);
+    const after = getReferenceSample(reference, distances, station + 2);
+    const cross = before.direction.x * after.direction.z
+      - before.direction.z * after.direction.x;
+    const dot = before.direction.x * after.direction.x
+      + before.direction.z * after.direction.z;
+    const angle = Math.atan2(cross, dot);
+    const radius = Math.abs(angle) > 1e-5 ? 4 / Math.abs(angle) : undefined;
+    if (!radius || radius < 1) return 0;
+    const outerSideSign = Math.sign(cross) || 1;
+    const outerIsTarget = leftSign === outerSideSign;
+    const vehicleOffsetReference = calculateVehicleOffset(radius, vehicleOffsetConstant);
+    const targetRadius = Math.max(
+      1,
+      radius + (outerIsTarget ? distance : -distance),
+    );
+    const vehicleOffsetTarget = calculateVehicleOffset(targetRadius, vehicleOffsetConstant);
+    if (curveOffsetMode === 'both')
+      return vehicleOffsetReference + vehicleOffsetTarget;
+    if (curveOffsetMode === 'outer')
+      return outerIsTarget ? vehicleOffsetTarget : vehicleOffsetReference;
+    return outerIsTarget ? vehicleOffsetReference : vehicleOffsetTarget;
+  };
+  const span = Math.abs(endStation - startStation);
+  const sampleCount = Math.max(2, Math.ceil(span / 2));
+  const offsetPoints: LocalPoint[] = [];
+  for (let index = 0; index <= sampleCount; index++) {
+    const station = startStation + (endStation - startStation) * index / sampleCount;
+    const sample = getReferenceSample(reference, distances, station);
+    const leftNormal = {
+      x: sample.direction.z,
+      z: -sample.direction.x,
+    };
+    const sampleDistance = distance + getCurveOffsetAdjustment(station);
+    offsetPoints.push({
+      x: sample.point.x + leftNormal.x * leftSign * sampleDistance,
+      z: sample.point.z + leftNormal.z * leftSign * sampleDistance,
+    });
+  }
+
+  if (closed) {
+    offsetPoints[offsetPoints.length - 1] = { ...offsetPoints[0] };
+  } else {
+    const cumulative = [0];
+    for (let index = 1; index < offsetPoints.length; index++)
+      cumulative.push(
+        cumulative[index - 1]
+          + Math.hypot(
+            offsetPoints[index].x - offsetPoints[index - 1].x,
+            offsetPoints[index].z - offsetPoints[index - 1].z,
+          ),
+      );
+    const total = cumulative[cumulative.length - 1];
+    const blendLength = Math.min(25, total * 0.25);
+    if (blendLength > 0.01) {
+      const startOriginal = target[0];
+      const endOriginal = target[target.length - 1];
+      for (let index = 0; index < offsetPoints.length; index++) {
+        let blend = 0;
+        let anchor = startOriginal;
+        if (cumulative[index] < blendLength) {
+          blend = smoothStep(cumulative[index] / blendLength);
+          anchor = startOriginal;
+        } else if (total - cumulative[index] < blendLength) {
+          blend = smoothStep((total - cumulative[index]) / blendLength);
+          anchor = endOriginal;
+        }
+        if (blend > 0) {
+          offsetPoints[index] = {
+            x: anchor.x + (offsetPoints[index].x - anchor.x) * blend,
+            z: anchor.z + (offsetPoints[index].z - anchor.z) * blend,
+          };
+        }
+      }
+    }
+  }
+
+  return offsetPoints.map(point => fromLocalPoint(point, originCoordinate));
+}
+
+function buildCenterlineCoordinates(
+  chainIndexes: number[],
+  chainCoordinates: Position[][],
+  originCoordinate: Position,
+): Position[] {
+  const localChains = chainIndexes
+    .map(index => chainCoordinates[index])
+    .filter((coordinates): coordinates is Position[] => coordinates.length >= 2)
+    .map(coordinates => coordinates.map(coordinate =>
+      toLocalPoint(coordinate, originCoordinate)
+    ));
+  if (!localChains.length) return [];
+  if (localChains.length === 1)
+    return localChains[0].map(point => fromLocalPoint(point, originCoordinate));
+
+  const getDistances = (points: LocalPoint[]) => {
+    const distances = [0];
+    for (let index = 1; index < points.length; index++)
+      distances.push(
+        distances[index - 1]
+          + Math.hypot(
+            points[index].x - points[index - 1].x,
+            points[index].z - points[index - 1].z,
+          ),
+      );
+    return distances;
+  };
+  const base = localChains[0];
+  const baseDistances = getDistances(base);
+  const totalLength = baseDistances[baseDistances.length - 1];
+  if (totalLength < 0.1) return [];
+  const others = localChains.slice(1).map(points => ({
+    points,
+    distances: getDistances(points),
+  }));
+  const sampleCount = Math.max(2, Math.ceil(totalLength / 2));
+  const centerline: LocalPoint[] = [];
+  for (let index = 0; index <= sampleCount; index++) {
+    const station = totalLength * index / sampleCount;
+    const sample = getReferenceSample(base, baseDistances, station);
+    let sumX = sample.point.x;
+    let sumZ = sample.point.z;
+    others.forEach(other => {
+      const projected = projectOntoReference(
+        sample.point,
+        other.points,
+        other.distances,
+      ).point;
+      sumX += projected.x;
+      sumZ += projected.z;
+    });
+    const count = 1 + others.length;
+    centerline.push({ x: sumX / count, z: sumZ / count });
+  }
+  return centerline.map(point => fromLocalPoint(point, originCoordinate));
+}
+
+function estimateRadiusFromCoordinates(
+  coordinates: Position[],
+  originCoordinate: Position,
+): number | undefined {
+  const points = coordinates.map(coordinate =>
+    toLocalPoint(coordinate, originCoordinate)
+  );
+  if (points.length < 3) return undefined;
+  const distances = [0];
+  for (let index = 1; index < points.length; index++)
+    distances.push(
+      distances[index - 1]
+        + Math.hypot(
+          points[index].x - points[index - 1].x,
+          points[index].z - points[index - 1].z,
+        ),
+    );
+  const total = distances[distances.length - 1];
+  if (total < 1) return undefined;
+  const start = getReferenceSample(points, distances, total * 0.25).point;
+  const middle = getReferenceSample(points, distances, total * 0.5).point;
+  const end = getReferenceSample(points, distances, total * 0.75).point;
+  const a = Math.hypot(middle.x - end.x, middle.z - end.z);
+  const b = Math.hypot(start.x - end.x, start.z - end.z);
+  const c = Math.hypot(start.x - middle.x, start.z - middle.z);
+  const area = 0.5 * Math.abs(
+    (middle.x - start.x) * (end.z - start.z)
+    - (middle.z - start.z) * (end.x - start.x),
+  );
+  if (area < 1e-4) return undefined;
+  return a * b * c / (4 * area);
+}
+
 export function generateTracksFromFeatureCollections(
   featureCollections: FeatureCollectionsMap,
   options: GenerateTracksFromFeatureCollectionsOptions,
@@ -2848,6 +3193,191 @@ export function generateTracksFromFeatureCollections(
     lockedChains,
   );
 
+  const explicitElementsByChain = new Map<number, ExplicitAlignmentElement[]>();
+  const curveRadiusOverridesByChain = new Map<number, {
+    fromStation: number;
+    toStation: number;
+    radius: number;
+  }[]>();
+  const alignmentAnnotations = options.alignmentAnnotations ?? [];
+  if (alignmentAnnotations.length) {
+    const findChains = (selector: Parameters<typeof matchesAlignmentSelector>[0]) => {
+      const matched: number[] = [];
+      chains.forEach((chain, chainIndex) => {
+        if (chain.edges.some(orientedEdge =>
+          matchesAlignmentSelector(selector, edges[orientedEdge.edgeIndex].feature)
+        )) matched.push(chainIndex);
+      });
+      return matched;
+    };
+    const getFeatureLocator = (selector: Parameters<typeof matchesAlignmentSelector>[0]) => {
+      if (selector.collectionId === undefined || selector.featureIndex === undefined)
+        return undefined;
+      const feature = featureCollections[selector.collectionId]?.value.features[selector.featureIndex];
+      const featureCoordinates = getLineStringCoordinates(feature);
+      if (!featureCoordinates) return undefined;
+      return createFeatureStationLocator(featureCoordinates, options.originCoordinate);
+    };
+    const estimateReferenceRadius = (
+      selector: Parameters<typeof matchesAlignmentSelector>[0],
+    ) => {
+      const locator = getFeatureLocator(selector);
+      if (!locator) return undefined;
+      const fromStation = selector.fromStation ?? 0;
+      const toStation = selector.toStation ?? locator.totalLength;
+      if (toStation - fromStation < 1) return undefined;
+      const start = locator.getAtStation(fromStation).position;
+      const middle = locator.getAtStation((fromStation + toStation) / 2).position;
+      const end = locator.getAtStation(toStation).position;
+      const a = Math.hypot(middle.x - end.x, middle.z - end.z);
+      const b = Math.hypot(start.x - end.x, start.z - end.z);
+      const c = Math.hypot(start.x - middle.x, start.z - middle.z);
+      const area = 0.5 * Math.abs(
+        (middle.x - start.x) * (end.z - start.z)
+        - (middle.z - start.z) * (end.x - start.x),
+      );
+      if (area < 1e-4) return undefined;
+      return a * b * c / (4 * area);
+    };
+    const resolveMemoRadius = (
+      annotation: Extract<AlignmentAnnotation, { kind: 'memo' }>,
+    ) => {
+      const radiusReference = annotation.radiusReference;
+      if (annotation.radiusMode === 'reference') {
+        if (annotation.referenceRadius !== undefined)
+          return annotation.referenceRadius;
+        if (!radiusReference) return undefined;
+        if (isCenterlineReference(radiusReference)) {
+          const indexes = radiusReference.centerlineOf.flatMap(selector => {
+            const [chainIndex] = findChains(selector);
+            return chainIndex === undefined ? [] : [chainIndex];
+          });
+          const uniqueIndexes = [...new Set(indexes)];
+          if (uniqueIndexes.length < 2) return undefined;
+          const centerline = buildCenterlineCoordinates(
+            uniqueIndexes,
+            chainCoordinates,
+            options.originCoordinate,
+          );
+          const baseRadius = estimateRadiusFromCoordinates(
+            centerline,
+            options.originCoordinate,
+          );
+          if (baseRadius === undefined) return undefined;
+          return baseRadius + (annotation.radiusOffset ?? 0);
+        }
+        const referenceRadius = alignmentAnnotations.find(candidate =>
+          candidate.kind === 'memo'
+          && candidate.shape === 'circular'
+          && candidate.radiusMode !== 'reference'
+          && candidate.radius !== undefined
+          && candidate.selector.collectionId === radiusReference.collectionId
+          && candidate.selector.featureIndex === radiusReference.featureIndex
+        );
+        const baseRadius = referenceRadius?.kind === 'memo'
+          ? referenceRadius.radius
+          : estimateReferenceRadius(radiusReference);
+        if (baseRadius === undefined) return undefined;
+        return baseRadius + (annotation.radiusOffset ?? 0);
+      }
+      return annotation.radius;
+    };
+    alignmentAnnotations.forEach(annotation => {
+      if (annotation.kind === 'memo') {
+        if (annotation.shape !== 'circular') return;
+        const radius = resolveMemoRadius(annotation);
+        if (radius === undefined || radius <= 0) return;
+        const [chainIndex] = findChains(annotation.selector);
+        if (chainIndex === undefined) return;
+        const locator = getFeatureLocator(annotation.selector);
+        if (!locator) return;
+        const fromPosition = locator.getAtStation(
+          annotation.selector.fromStation ?? 0,
+        ).position;
+        const toPosition = locator.getAtStation(
+          annotation.selector.toStation ?? locator.totalLength,
+        ).position;
+        const chainPoints = chainCoordinates[chainIndex].map(coordinate =>
+          toLocalPoint(coordinate, options.originCoordinate)
+        );
+        const distances = [0];
+        for (let index = 1; index < chainPoints.length; index++)
+          distances.push(
+            distances[index - 1]
+              + Math.hypot(
+                chainPoints[index].x - chainPoints[index - 1].x,
+                chainPoints[index].z - chainPoints[index - 1].z,
+              ),
+          );
+        const fromStation = projectOntoReference(
+          fromPosition,
+          chainPoints,
+          distances,
+        ).station;
+        const toStation = projectOntoReference(
+          toPosition,
+          chainPoints,
+          distances,
+        ).station;
+        if (Math.abs(toStation - fromStation) < 0.5) return;
+        const overrides = curveRadiusOverridesByChain.get(chainIndex) ?? [];
+        overrides.push({
+          fromStation: Math.min(fromStation, toStation),
+          toStation: Math.max(fromStation, toStation),
+          radius,
+        });
+        curveRadiusOverridesByChain.set(chainIndex, overrides);
+        return;
+      }
+      if (annotation.kind === 'alignment') {
+        const [chainIndex] = findChains(annotation.selector);
+        if (chainIndex !== undefined)
+          explicitElementsByChain.set(chainIndex, [...annotation.elements]);
+        return;
+      }
+      if (annotation.kind === 'parallel') {
+        let referenceCoordinates: Position[];
+        let referenceIndex: number | undefined;
+        if (isCenterlineReference(annotation.reference)) {
+          const indexes = [...new Set(annotation.reference.centerlineOf.flatMap(selector => {
+            const [chainIndex] = findChains(selector);
+            return chainIndex === undefined ? [] : [chainIndex];
+          }))];
+          if (indexes.length < 2) return;
+          referenceCoordinates = buildCenterlineCoordinates(
+            indexes,
+            chainCoordinates,
+            options.originCoordinate,
+          );
+          if (referenceCoordinates.length < 2) return;
+          referenceIndex = indexes[0];
+        } else {
+          const [foundReferenceIndex] = findChains(annotation.reference);
+          if (foundReferenceIndex === undefined) return;
+          referenceIndex = foundReferenceIndex;
+          referenceCoordinates = chainCoordinates[referenceIndex];
+        }
+        const referenceFirstEdge = chains[referenceIndex].edges[0];
+        const referenceGaugeMm = referenceFirstEdge
+          ? edges[referenceFirstEdge.edgeIndex].gauge || defaultGaugeMm
+          : defaultGaugeMm;
+        const centerDistance = annotation.distance
+          + (annotation.distanceMode === 'rail' ? referenceGaugeMm / 1000 : 0);
+        const targetIndexes = findChains(annotation.target);
+        targetIndexes.forEach(targetIndex => {
+          if (!isCenterlineReference(annotation.reference)
+            && targetIndex === referenceIndex) return;
+          chainCoordinates[targetIndex] = applyParallelAnnotation(
+            referenceCoordinates,
+            chainCoordinates[targetIndex],
+            { ...annotation, distance: centerDistance, distanceMode: 'center' },
+            options.originCoordinate,
+          );
+        });
+      }
+    });
+  }
+
   const tracks: { [id: string]: SerializableTrack } = {};
   const switches: { [id: string]: Switch } = {};
   const trackIds: string[] = [];
@@ -2869,7 +3399,7 @@ export function generateTracksFromFeatureCollections(
     const closed = chain.closed && 2 < coordinates.length;
     if (closed) closedChainCount++;
 
-    const alignment = createAlignmentFromLineString(coordinates, {
+    const alignmentOptions = {
       originCoordinate: options.originCoordinate,
       designSpeedKmh,
       gaugeMm,
@@ -2882,7 +3412,12 @@ export function generateTracksFromFeatureCollections(
       maxCurveDeflection: 0.1,
       resampleInterval: 2,
       closed,
-    });
+      curveRadiusOverrides: curveRadiusOverridesByChain.get(chainIndex),
+    };
+    const explicitElements = explicitElementsByChain.get(chainIndex);
+    const alignment = explicitElements
+      ? createAlignmentFromExplicitElements(coordinates, explicitElements, alignmentOptions)
+      : createAlignmentFromLineString(coordinates, alignmentOptions);
 
     Object.assign(tracks, alignment.tracks);
     chainTrackIds[chainIndex] = alignment.trackIds;

@@ -36,9 +36,10 @@ import { OsmBBox } from '@/lib/osm';
 import OsmImportPanel from './OsmImportPanel';
 import BuildingSettingsPanel from './BuildingSettingsPanel';
 import FeatureCollectionFilterControls from './FeatureCollectionFilterControls';
-import SceneVisibilityControls from './SceneVisibilityControls';
+import DisplayOptionsPanel from './DisplayOptionsPanel';
+import AlignmentAnnotationPanel from './AlignmentAnnotationPanel';
 import { useStoreData } from "@/lib/client/useStoreData";
-import CameraSwitch from '../cameras-and-controls/CameraSwitch';
+
 
 export type CurveSegmentRange = {
   startIndex: number;
@@ -437,9 +438,10 @@ function MainMenu() {
           </Stack>;
         })}
       </Stack>}
-      <CameraSwitch />
-      <FeatureCollectionFilterControls />
-      <SceneVisibilityControls showTrackModels title="他の項目の表示" />
+      <DisplayOptionsPanel showTrackModels>
+        <FeatureCollectionFilterControls />
+      </DisplayOptionsPanel>
+      <AlignmentAnnotationPanel />
       <Button variant='contained' startIcon={<DeselectIcon />} disabled={!gisState.selectedFeatures.length} onClick={() => {
         gisState.selectedFeatures.splice(0, gisState.selectedFeatures.length);
       }}>

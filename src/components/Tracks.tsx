@@ -27,6 +27,7 @@ import { switchPlacementState } from '@/lib/client/switchPlacement'
 import { store } from '@/lib/game'
 import { measurePerformance } from '@/lib/client/performance'
 import { cameraControlsState } from './cameras-and-controls/CameraControls'
+import { isCameraMoving } from './cameras-and-controls/cameraMotion'
 import { useStoreData } from "@/lib/client/useStoreData";
 import BatchedTrackLines from './BatchedTrackLines';
 import BatchedTrackModels, { type BatchedTrackModelInstance } from './BatchedTrackModels';
@@ -627,6 +628,8 @@ export default function Tracks() {
   // カメラから遠ぁE��道の3DモチE��を非表示にする
   useFrame(({ clock }) => {
     const tracksChanged = lastCullTrackSignatureRef.current !== trackCullSignature;
+    // カメラ移動中は可視範囲の再計算とバッチ再構築を遅延し、停止後にまとめて更新する
+    if (!tracksChanged && isCameraMoving()) return;
     const checkByTime = clock.elapsedTime - lastDistanceCheck.current >= 0.5;
     if (!tracksChanged && !checkByTime) return;
     if (checkByTime) lastDistanceCheck.current = clock.elapsedTime;
@@ -733,9 +736,11 @@ export default function Tracks() {
     showTrackModels,
   ]);
 
-  const visualBatch = useMemo(() => {
+  const visualBatch = useMemo(() => measurePerformance("Tracks visual batch", () => {
   const trackLinePoints: THREE.Vector3[] = [];
   const trackLineColors: THREE.Color[] = [];
+  const trackHighlightPoints: THREE.Vector3[] = [];
+  const trackHighlightColors: THREE.Color[] = [];
   const trackLineMetas: TrackLineMeta[] = [];
   const batchedModelInstances: BatchedTrackModelInstance[] = [];
   const lodModelItems: {
@@ -780,6 +785,16 @@ export default function Tracks() {
     const lineColor = new THREE.Color(color);
     trackLineColors.push(lineColor, lineColor);
     trackLineMetas.push(meta);
+  };
+
+  const appendHighlightSegment = (
+    start: THREE.Vector3,
+    end: THREE.Vector3,
+    color: string,
+  ) => {
+    trackHighlightPoints.push(start, end);
+    const lineColor = new THREE.Color(color);
+    trackHighlightColors.push(lineColor, lineColor);
   };
 
   const appendModelPlacements = (
@@ -960,13 +975,35 @@ export default function Tracks() {
     const cantList: number[] = [];
     for (let index = 1; index < lengthOfPoints.length; index++)
       cantList.push(getCant(track, (index - 0.5) * track.length / (lengthOfPoints.length - 1)));
-    const color = getTrackColorOnTrackMode(colorContext, trackId, tabMode, {
+    const shapeColorMode = selectedTab === "tracks"
+      && showTrackTypes
+      && !isEditingModels
+      && !tracksIsEditing
+      && !isOffsetting;
+    const shapeColor = shapeColorMode
+      ? getTrackShapeColor(track, trackShapeColors)
+      : undefined;
+    const color = shapeColor ?? getTrackColorOnTrackMode(colorContext, trackId, tabMode, {
       isHoveredTrack,
       isPointingTrack,
       isSelectedTrack,
       hasSelectedTracks,
       isHoverConnectedTrack,
     });
+    const highlightColor = shapeColor !== undefined
+      ? getTrackColorOnTrackMode(
+        { ...colorContext, showTrackTypes: false },
+        trackId,
+        tabMode,
+        {
+          isHoveredTrack,
+          isPointingTrack,
+          isSelectedTrack,
+          hasSelectedTracks,
+          isHoverConnectedTrack,
+        },
+      )
+      : undefined;
 
     if (eventIsEnable) {
       for (let index = 0; index < points.length - 1; index++) {
@@ -979,6 +1016,13 @@ export default function Tracks() {
           T: trackT,
           D: trackD,
         });
+        if (highlightColor && highlightColor !== shapeColor) {
+          appendHighlightSegment(
+            points[index],
+            points[index + 1],
+            highlightColor,
+          );
+        }
       }
     }
     if (isTrackModelVisible) {
@@ -988,11 +1032,13 @@ export default function Tracks() {
   return {
     trackLinePoints,
     trackLineColors,
+    trackHighlightPoints,
+    trackHighlightColors,
     trackLineMetas,
     batchedModelInstances,
     lodModelItems,
   };
-  }, [
+  }), [
     renderedTrackIds,
     tracks,
     selectedTab,
@@ -1039,6 +1085,8 @@ export default function Tracks() {
   const {
     trackLinePoints,
     trackLineColors,
+    trackHighlightPoints,
+    trackHighlightColors,
     trackLineMetas,
     batchedModelInstances,
     lodModelItems,
@@ -1278,6 +1326,9 @@ export default function Tracks() {
     <BatchedTrackLines
       points={trackLinePoints}
       colors={trackLineColors}
+      highlightPoints={trackHighlightPoints}
+      highlightColors={trackHighlightColors}
+      lineWidth={trackHighlightPoints.length ? 2 : 1}
       onPointerOver={updateLinePointer}
       onPointerMove={updateLinePointer}
       onPointerOut={handleLinePointerOut}

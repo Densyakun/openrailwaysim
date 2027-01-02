@@ -9,6 +9,8 @@ import { useSceneVisibility } from '@/lib/client/sceneVisibility'
 import { getBuildingMaterial } from './buildingTextures'
 import { measurePerformance } from '@/lib/client/performance'
 import { cameraControlsState } from './cameras-and-controls/CameraControls'
+import { aerialPhotoState } from '@/lib/client/aerialPhoto'
+import { useSnapshot } from 'valtio'
 
 const BUILDING_VISIBLE_DISTANCE = 1500;
 const BUILDING_CELL_SIZE = 500;
@@ -187,6 +189,7 @@ export const BuildingMeshes = memo(function BuildingMeshes({ entries }: { entrie
  * 表示中の Feature collection に含まれる建物めE3D 表示する、E */
 export default function Buildings() {
   const { showBuildings } = useSceneVisibility();
+  const { visible: aerialPhotoVisible } = useSnapshot(aerialPhotoState);
   const featureCollections = useStoreData("featureCollections");
   const originCoordinate = useStoreData("originCoordinate");
   const camera = useThree(state => state.camera);
@@ -277,7 +280,7 @@ export default function Buildings() {
     invalidate();
   }, [entries, showBuildings, invalidate]);
 
-  if (!showBuildings) return null;
+  if (!showBuildings || aerialPhotoVisible) return null;
 
   return <BuildingMeshes entries={entries} />;
 }

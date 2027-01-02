@@ -14,7 +14,12 @@ import { getSaveData, normalizeSaveData, ORSAppSaveDataType, storeSaveData } fro
 import { externalizeSaveAssets, makeIncludesRelativeToSaveFile } from "./saveAssets";
 import { getSaveSummary, getSaveValue, removeSaveValue, setSaveValue } from "./saveAccess";
 import {
-  clearSharedSaveSource, fetchSaveSourceJson, isHttpUrl, resolveSaveSource, setSharedSaveSource,
+  clearSharedSaveSource,
+  fetchSaveSourceJson,
+  isHttpUrl,
+  resolveSaveSource,
+  setSharedSaveSource,
+  type SaveSourceProgressEvent,
 } from "./saveSource";
 import { cleanupDependentData, deleteProp, setProp } from "./storeDependencies";
 import {
@@ -133,37 +138,140 @@ function applyResolvedSaveData(saveData: ORSAppSaveDataType, baseData: ORSAppSav
   resetTerrainCsgServerState();
 }
 
-async function loadData(name: string): Promise<boolean> {
-  const filePath = saveFilePath(name);
-  if (!existsSync(filePath)) return false;
+function logServer(message: string) {
+  console.log(`[ORS] ${message}`);
+}
 
+function countSaveEntries(data: {
+  tracks?: { [key: string]: unknown };
+  switches?: { [key: string]: unknown };
+  featureCollections?: { [key: string]: unknown };
+  terrains?: { [key: string]: { [key: string]: unknown } };
+}) {
+  let terrainTiles = 0;
+  Object.values(data.terrains ?? {}).forEach(row => {
+    terrainTiles += Object.keys(row ?? {}).length;
+  });
+  return {
+    tracks: Object.keys(data.tracks ?? {}).length,
+    switches: Object.keys(data.switches ?? {}).length,
+    featureCollections: Object.keys(data.featureCollections ?? {}).length,
+    terrainTiles,
+  };
+}
+
+function createSaveLoadProgressLogger(label: string) {
+  const startedAt = Date.now();
+  let loadedFiles = 0;
+  const elapsed = () => `${Date.now() - startedAt}ms`;
+  const indent = (depth: number) => '  '.repeat(Math.max(0, depth));
+
+  return (event: SaveSourceProgressEvent) => {
+    const prefix = `${label}: [${elapsed()}] ${indent(event.depth)}`;
+    switch (event.phase) {
+      case 'start':
+        logServer(`${prefix}reading ${event.source}`);
+        break;
+      case 'loaded':
+        loadedFiles++;
+        logServer(
+          `${prefix}loaded ${event.source} (${event.durationMs ?? 0}ms, `
+          + `includes=${event.includeCount ?? 0}, `
+          + `keys=${event.keys?.join(',') || '-'})`,
+        );
+        break;
+      case 'include':
+        logServer(`${prefix}include -> ${event.source}`);
+        break;
+      case 'complete':
+        logServer(
+          `${prefix}resolved ${event.source} (${event.durationMs ?? 0}ms, `
+          + `includes=${event.includeCount ?? 0}, files=${loadedFiles})`,
+        );
+        break;
+      case 'error':
+        logServer(
+          `${prefix}error ${event.source} (${event.durationMs ?? 0}ms): ${event.error}`,
+        );
+        break;
+    }
+  };
+}
+
+function logAppliedSave(label: string, includes: number, startedAt: number) {
+  const counts = countSaveEntries(store.data);
+  logServer(
+    `Save load applied: ${label} includes=${includes} `
+    + `tracks=${counts.tracks} switches=${counts.switches} `
+    + `featureCollections=${counts.featureCollections} terrainTiles=${counts.terrainTiles} `
+    + `elapsed=${Date.now() - startedAt}ms`,
+  );
+}
+
+async function loadData(name: string, requestedBy = 'startup'): Promise<boolean> {
+  const filePath = saveFilePath(name);
+  if (!existsSync(filePath)) {
+    logServer(`Save load skipped: "${name}" (${requestedBy}) not found at ${filePath}`);
+    return false;
+  }
+
+  const startedAt = Date.now();
+  const label = `save "${name}" (${requestedBy})`;
+  logServer(`Save load begin: ${label} file=${filePath}`);
   try {
     const resolved = await resolveSaveSource(filePath, loadJsonFromSource, {
       resolveReference: resolveLocalSaveReference,
+      onProgress: createSaveLoadProgressLogger(`Save load ${label}`),
     });
+    logServer(
+      `Save load resolved: ${label} includes=${resolved.includes.length} `
+      + `elapsed=${Date.now() - startedAt}ms`,
+    );
 
+    const applyStartedAt = Date.now();
     applyResolvedSaveData(resolved.data, resolved.baseData, resolved.includes);
+    logAppliedSave(label, resolved.includes.length, startedAt);
+    logServer(`Save load apply time: ${label} ${Date.now() - applyStartedAt}ms`);
     return true;
   } catch (e) {
+    logServer(
+      `Save load failed: ${label} elapsed=${Date.now() - startedAt}ms `
+      + `${e instanceof Error ? e.message : String(e)}`,
+    );
     clearSharedSaveSource();
     console.error(e);
     return false;
   }
 }
 
-async function loadDataFromUrl(url: string): Promise<void> {
+async function loadDataFromUrl(url: string, requestedBy = 'admin'): Promise<void> {
   if (!isHttpUrl(url))
-    throw new Error("http:// 縺ｾ縺溘・ https:// 縺ｧ蟋九∪繧偽RL繧呈欠螳壹＠縺ｦ縺上□縺輔＞");
+    throw new Error("http:// または https:// で始まるURLを指定してください");
 
+  const startedAt = Date.now();
+  const label = `URL ${url} (${requestedBy})`;
+  logServer(`Save load begin: ${label}`);
   try {
-    const resolved = await resolveSaveSource(url, fetchSaveSourceJson);
+    const resolved = await resolveSaveSource(url, fetchSaveSourceJson, {
+      onProgress: createSaveLoadProgressLogger(`Save load ${label}`),
+    });
+    logServer(
+      `Save load resolved: ${label} includes=${resolved.includes.length} `
+      + `elapsed=${Date.now() - startedAt}ms`,
+    );
+    const applyStartedAt = Date.now();
     applyResolvedSaveData(resolved.data, resolved.baseData, resolved.includes);
+    logAppliedSave(label, resolved.includes.length, startedAt);
+    logServer(`Save load apply time: ${label} ${Date.now() - applyStartedAt}ms`);
   } catch (e) {
+    logServer(
+      `Save load failed: ${label} elapsed=${Date.now() - startedAt}ms `
+      + `${e instanceof Error ? e.message : String(e)}`,
+    );
     clearSharedSaveSource();
     throw e;
   }
 }
-
 function saveData(name: string, terrainCsgCache?: TerrainCsgCacheSaveData): boolean {
   ensureSavesDir();
   const filePath = saveFilePath(name);
@@ -281,10 +389,6 @@ export async function setupServer(wss: WebSocketServer) {
   function getActorName(ws: WSWebSocket) {
     if (isMcpClient(ws)) return "MCP";
     return clientUsernames.get(ws as WSWebSocket) || "Anonymous";
-  }
-
-  function logServer(message: string) {
-    console.log(`[ORS] ${message}`);
   }
 
   const adminOperationMethods = new Set([
@@ -670,7 +774,7 @@ export async function setupServer(wss: WebSocketServer) {
           if (!loadName) break;
           const actorName = getActorName(ws as WSWebSocket);
 
-          void loadData(loadName).then(ok => {
+          void loadData(loadName, `admin ${actorName}`).then(ok => {
             if (!ok) {
               logServer(`Admin load save failed: ${actorName} "${loadName}"`);
               return;
@@ -695,7 +799,7 @@ export async function setupServer(wss: WebSocketServer) {
           if (!url) break;
           const actorName = getActorName(ws as WSWebSocket);
 
-          void loadDataFromUrl(url).then(() => {
+          void loadDataFromUrl(url, `admin ${actorName}`).then(() => {
             logServer(`Admin load save URL: ${actorName} loaded "${url}"`);
             currentSaveName = "";
             currentSaveUrl = url;
@@ -797,7 +901,8 @@ export async function setupServer(wss: WebSocketServer) {
 
                 const name = typeof params.name === 'string' ? params.name : '';
                 if (!name) throw new Error('name is required');
-                if (!await loadData(name)) throw new Error(`failed to load save: ${name}`);
+                if (!await loadData(name, `MCP ${actorName}`))
+                  throw new Error(`failed to load save: ${name}`);
 
                 currentSaveName = name;
                 currentSaveUrl = "";
@@ -815,7 +920,7 @@ export async function setupServer(wss: WebSocketServer) {
 
                 const url = typeof params.url === 'string' ? params.url.trim() : '';
                 if (!url) throw new Error('url is required');
-                await loadDataFromUrl(url);
+                await loadDataFromUrl(url, `MCP ${actorName}`);
 
                 currentSaveName = "";
                 currentSaveUrl = url;
